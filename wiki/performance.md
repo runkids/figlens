@@ -48,7 +48,7 @@ That batch had no representative licensed large design, real metadata/download t
 
 ## Compact Kiwi byte arrays (2026-10-26)
 
-Compared main `a1610d69ea964a164ac4c8a2e32c43edcfa184e3` with compact byte arrays, using the same release-profile stage probe, Docker Linux aarch64/glibc and Rust 1.97.1. Build: `docker compose run --rm dev cargo build --release --locked --bin figlens --example stages`. Five fresh processes per binary, no frame arguments, OS page cache not flushed. The ignored probe was copied temporarily into `examples/stages.rs` and removed after measurement.
+Compared main `a1610d69ea964a164ac4c8a2e32c43edcfa184e3` with compact byte arrays, using the same release-profile stage probe, Docker Linux aarch64/glibc and Rust 1.97.1. Build: `docker compose run --rm dev cargo build --release --locked --bin figlens --example stages` (a temporary example). Five fresh processes per binary, OS page cache not flushed.
 
 The community-design sample has 17,995,555 decompressed message bytes, 26,880 nodes and 5,009 blobs. Medians:
 
@@ -59,9 +59,20 @@ The community-design sample has 17,995,555 decompressed message bytes, 26,880 no
 | `kiwiDecodeOnly` (ms) | 211.55 | 165.95 |
 | `documentMessageTotal`, including preflight (ms) | 245.45 | 197.29 |
 
-Byte arrays now use `Vec<u8>` rather than one 72-byte `Value` per byte. Decoded high-water RSS fell 43.8%; raw decode time fell 21.6%. This is a local observation, not a cross-platform guarantee. The unchanged probe's later `countValues` walk does not recognize `Bytes`; only its earlier decode/tree stages are used here.
+Byte arrays use `Vec<u8>` rather than one `Value` per byte. Output on the public fixture and two held-out designs was identical.
 
-Compatibility was measured on the public first-success fixture and two different held-out community designs (2,250 and 4,719 nodes), not the performance sample. `nodes` JSON was byte-identical. Bundle entry names and contents were identical (9, 39 and 8 entries), except `manifest.json`'s `createdAt`. No exports or design files are distributed. These checks establish output preservation, not improved accuracy against new Figma exports.
+## Compact Kiwi fields (2026-12-29, #279)
+
+A decoded object holds its fields in `kiwi_schema::Fields`, an array sorted by name, not a `HashMap`; `Value` shrinks from 72 to 40 bytes. Allocate each array once at its size: shrinking left holes and a whole page took up to 1.5× as long. RSS per item fell from about 160 to 70 bytes on eleven designs. Release, Linux aarch64, 4 CPU, medians, `65c83918` → fields:
+
+| Command | Time (ms) | Peak RSS (MiB) |
+|---|---:|---:|
+| `nodes`, one screen, 28k nodes | 311 → 256 | 515 → 222 |
+| `bundle`, one screen, same file | 325 → 269 | 524 → 230 |
+| `nodes`, one screen, [16.77M items](node-index.md) | 955 → 862 | 2,567 → 981 |
+| `nodes`, whole page, 16.5M items | 3,417 → 2,887 | 2,800 → 1,232 |
+
+Output was identical (43 screens, timestamps aside).
 
 ## Baseline after #23/#24, 2026-10-26
 

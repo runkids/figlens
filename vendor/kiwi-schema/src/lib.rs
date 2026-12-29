@@ -24,6 +24,10 @@ use std::fmt;
 use std::ops::Index;
 use std::str;
 
+mod fields;
+
+pub use fields::Fields;
+
 /// A Kiwi byte buffer meant for reading.
 ///
 /// Example usage:
@@ -1219,7 +1223,7 @@ pub enum Value<'a> {
     Array(Vec<Value<'a>>),
     Bytes(Vec<u8>),
     Enum(&'a str, &'a str),
-    Object(&'a str, HashMap<&'a str, Value<'a>>),
+    Object(&'a str, Fields<'a>),
 }
 
 impl<'a> Value<'a> {
@@ -1368,26 +1372,30 @@ impl<'a> Value<'a> {
                     }
 
                     DefKind::Struct => {
-                        let mut fields = HashMap::new();
+                        let mut fields = Vec::with_capacity(def.fields.len());
                         for field in &def.fields {
-                            fields.insert(
+                            fields.push((
                                 field.name.as_str(),
                                 Value::decode_field_bb(schema, field, bb)?,
-                            );
+                            ));
                         }
-                        Ok(Value::Object(def.name.as_str(), fields))
+                        Ok(Value::Object(
+                            def.name.as_str(),
+                            Fields::from_entries(fields),
+                        ))
                     }
 
                     DefKind::Message => {
-                        let mut fields = HashMap::new();
+                        let mut fields = fields::Builder::default();
                         loop {
                             let value = bb.read_var_uint()?;
                             if value == 0 {
-                                return Ok(Value::Object(def.name.as_str(), fields));
+                                return Ok(Value::Object(def.name.as_str(), fields.finish()));
                             }
                             if let Some(index) = def.field_value_to_index.get(&value) {
                                 let field = &def.fields[*index];
-                                fields.insert(
+                                fields.push(
+                                    *index,
                                     field.name.as_str(),
                                     Value::decode_field_bb(schema, field, bb)?,
                                 );
@@ -1515,18 +1523,16 @@ impl<'a> fmt::Debug for Value<'a> {
             Value::Enum(name, ref value) => write!(f, "{}::{}", name, value),
 
             Value::Object(name, ref fields) => {
-                let mut keys: Vec<_> = fields.keys().collect();
                 let mut first = true;
-                keys.sort();
                 write!(f, "{} {{", name)?;
 
-                for key in keys {
+                for (key, value) in fields {
                     if first {
                         first = false;
                     } else {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{}: {:?}", key, fields[key])?;
+                    write!(f, "{}: {:?}", key, value)?;
                 }
 
                 write!(f, "}}")
@@ -1546,7 +1552,7 @@ fn value_basic() {
         Value::String("abc".to_owned()),
         Value::Enum("Foo", "FOO"),
         Value::Object("Obj", {
-            let mut map = HashMap::new();
+            let mut map = Fields::new();
             map.insert("key1", Value::String("value1".to_owned()));
             map.insert("key2", Value::String("value2".to_owned()));
             map
@@ -1565,7 +1571,7 @@ fn value_basic() {
     assert_eq!(
         value[7],
         Value::Object("Obj", {
-            let mut map = HashMap::new();
+            let mut map = Fields::new();
             map.insert("key1", Value::String("value1".to_owned()));
             map.insert("key2", Value::String("value2".to_owned()));
             map
@@ -1607,7 +1613,7 @@ fn value_push() {
 
 #[test]
 fn value_set() {
-    let mut value = Value::Object("Foo", HashMap::new());
+    let mut value = Value::Object("Foo", Fields::new());
     assert_eq!(value.get("x"), None);
 
     value.set("x", Value::Int(123));
@@ -1624,7 +1630,7 @@ fn value_set() {
 
 #[test]
 fn value_remove() {
-    let mut value = Value::Object("Foo", HashMap::new());
+    let mut value = Value::Object("Foo", Fields::new());
     assert_eq!(value.get("x"), None);
 
     value.set("x", Value::Int(123));
@@ -1881,10 +1887,10 @@ fn value_encode_and_decode() {
     assert_eq!(Value::Enum("Enum", "BAR").encode(&schema), [200, 1]);
 
     fn insert<'a>(
-        mut map: HashMap<&'a str, Value<'a>>,
+        mut map: Fields<'a>,
         key: &'a str,
         value: Value<'a>,
-    ) -> HashMap<&'a str, Value<'a>> {
+    ) -> Fields<'a> {
         map.insert(key, value);
         map
     }
@@ -1892,9 +1898,9 @@ fn value_encode_and_decode() {
     let empty_struct = Value::Object(
         "Struct",
         insert(
-            insert(HashMap::new(), "v_enum", Value::Array(vec![])),
+            insert(Fields::new(), "v_enum", Value::Array(vec![])),
             "v_message",
-            Value::Object("Message", HashMap::new()),
+            Value::Object("Message", Fields::new()),
         ),
     );
 
@@ -1905,14 +1911,14 @@ fn value_encode_and_decode() {
         "Struct",
         insert(
             insert(
-                HashMap::new(),
+                Fields::new(),
                 "v_enum",
                 Value::Array(vec![Value::Enum("Enum", "FOO"), Value::Enum("Enum", "BAR")]),
             ),
             "v_message",
             Value::Object(
                 "Message",
-                insert(HashMap::new(), "v_string", Value::String("🍕".to_owned())),
+                insert(Fields::new(), "v_string", Value::String("🍕".to_owned())),
             ),
         ),
     );
@@ -1929,7 +1935,7 @@ fn value_encode_and_decode() {
     assert_eq!(
         Value::Object(
             "Message",
-            insert(HashMap::new(), "v_bool", Value::Bool(false))
+            insert(Fields::new(), "v_bool", Value::Bool(false))
         )
         .encode(&schema),
         [1, 0, 0]
@@ -1937,7 +1943,7 @@ fn value_encode_and_decode() {
     assert_eq!(
         Value::Object(
             "Message",
-            insert(HashMap::new(), "v_bool", Value::Bool(true))
+            insert(Fields::new(), "v_bool", Value::Bool(true))
         )
         .encode(&schema),
         [1, 1, 0]
@@ -1945,23 +1951,23 @@ fn value_encode_and_decode() {
     assert_eq!(
         Value::Object(
             "Message",
-            insert(HashMap::new(), "v_byte", Value::Byte(255))
+            insert(Fields::new(), "v_byte", Value::Byte(255))
         )
         .encode(&schema),
         [2, 255, 0]
     );
     assert_eq!(
-        Value::Object("Message", insert(HashMap::new(), "v_int", Value::Int(-1))).encode(&schema),
+        Value::Object("Message", insert(Fields::new(), "v_int", Value::Int(-1))).encode(&schema),
         [3, 1, 0]
     );
     assert_eq!(
-        Value::Object("Message", insert(HashMap::new(), "v_uint", Value::UInt(1))).encode(&schema),
+        Value::Object("Message", insert(Fields::new(), "v_uint", Value::UInt(1))).encode(&schema),
         [4, 1, 0]
     );
     assert_eq!(
         Value::Object(
             "Message",
-            insert(HashMap::new(), "v_float", Value::Float(0.0))
+            insert(Fields::new(), "v_float", Value::Float(0.0))
         )
         .encode(&schema),
         [5, 0, 0]
@@ -1969,19 +1975,19 @@ fn value_encode_and_decode() {
     assert_eq!(
         Value::Object(
             "Message",
-            insert(HashMap::new(), "v_string", Value::String("".to_owned()))
+            insert(Fields::new(), "v_string", Value::String("".to_owned()))
         )
         .encode(&schema),
         [6, 0, 0]
     );
     assert_eq!(
-        Value::Object("Message", insert(HashMap::new(), "v_int64", Value::Int(-1))).encode(&schema),
+        Value::Object("Message", insert(Fields::new(), "v_int64", Value::Int(-1))).encode(&schema),
         [7, 1, 0]
     );
     assert_eq!(
         Value::Object(
             "Message",
-            insert(HashMap::new(), "v_uint64", Value::UInt(1))
+            insert(Fields::new(), "v_uint64", Value::UInt(1))
         )
         .encode(&schema),
         [8, 1, 0]
@@ -1989,7 +1995,7 @@ fn value_encode_and_decode() {
     assert_eq!(
         Value::Object(
             "Message",
-            insert(HashMap::new(), "v_enum", Value::Enum("Enum", "FOO"))
+            insert(Fields::new(), "v_enum", Value::Enum("Enum", "FOO"))
         )
         .encode(&schema),
         [9, 100, 0]
@@ -1997,7 +2003,7 @@ fn value_encode_and_decode() {
     assert_eq!(
         Value::Object(
             "Message",
-            insert(HashMap::new(), "v_struct", empty_struct.clone())
+            insert(Fields::new(), "v_struct", empty_struct.clone())
         )
         .encode(&schema),
         [10, 0, 0, 0]
@@ -2006,9 +2012,9 @@ fn value_encode_and_decode() {
         Value::Object(
             "Message",
             insert(
-                HashMap::new(),
+                Fields::new(),
                 "v_message",
-                Value::Object("Message", HashMap::new())
+                Value::Object("Message", Fields::new())
             )
         )
         .encode(&schema),
@@ -2019,77 +2025,77 @@ fn value_encode_and_decode() {
         Value::decode(&schema, 2, &[1, 0, 0]),
         Ok(Value::Object(
             "Message",
-            insert(HashMap::new(), "v_bool", Value::Bool(false))
+            insert(Fields::new(), "v_bool", Value::Bool(false))
         ))
     );
     assert_eq!(
         Value::decode(&schema, 2, &[1, 1, 0]),
         Ok(Value::Object(
             "Message",
-            insert(HashMap::new(), "v_bool", Value::Bool(true))
+            insert(Fields::new(), "v_bool", Value::Bool(true))
         ))
     );
     assert_eq!(
         Value::decode(&schema, 2, &[2, 255, 0]),
         Ok(Value::Object(
             "Message",
-            insert(HashMap::new(), "v_byte", Value::Byte(255))
+            insert(Fields::new(), "v_byte", Value::Byte(255))
         ))
     );
     assert_eq!(
         Value::decode(&schema, 2, &[3, 1, 0]),
         Ok(Value::Object(
             "Message",
-            insert(HashMap::new(), "v_int", Value::Int(-1))
+            insert(Fields::new(), "v_int", Value::Int(-1))
         ))
     );
     assert_eq!(
         Value::decode(&schema, 2, &[4, 1, 0]),
         Ok(Value::Object(
             "Message",
-            insert(HashMap::new(), "v_uint", Value::UInt(1))
+            insert(Fields::new(), "v_uint", Value::UInt(1))
         ))
     );
     assert_eq!(
         Value::decode(&schema, 2, &[5, 0, 0]),
         Ok(Value::Object(
             "Message",
-            insert(HashMap::new(), "v_float", Value::Float(0.0))
+            insert(Fields::new(), "v_float", Value::Float(0.0))
         ))
     );
     assert_eq!(
         Value::decode(&schema, 2, &[6, 0, 0]),
         Ok(Value::Object(
             "Message",
-            insert(HashMap::new(), "v_string", Value::String("".to_owned()))
+            insert(Fields::new(), "v_string", Value::String("".to_owned()))
         ))
     );
     assert_eq!(
         Value::decode(&schema, 2, &[7, 1, 0]),
         Ok(Value::Object(
             "Message",
-            insert(HashMap::new(), "v_int64", Value::Int64(-1))
+            insert(Fields::new(), "v_int64", Value::Int64(-1))
         ))
     );
     assert_eq!(
         Value::decode(&schema, 2, &[8, 1, 0]),
         Ok(Value::Object(
             "Message",
-            insert(HashMap::new(), "v_uint64", Value::UInt64(1))
+            insert(Fields::new(), "v_uint64", Value::UInt64(1))
         ))
     );
     assert_eq!(
         Value::decode(&schema, 2, &[9, 100, 0]),
         Ok(Value::Object(
             "Message",
-            insert(HashMap::new(), "v_enum", Value::Enum("Enum", "FOO"))
+            insert(Fields::new(), "v_enum", Value::Enum("Enum", "FOO"))
         ))
     );
     assert_eq!(
         Value::decode(&schema, 2, &[10, 0, 0, 0]),
         Ok(Value::Object(
             "Message",
-            insert(HashMap::new(), "v_struct", empty_struct.clone())
+            insert(Fields::new(), "v_struct", empty_struct.clone())
         ))
     );
     assert_eq!(
@@ -2097,9 +2103,9 @@ fn value_encode_and_decode() {
         Ok(Value::Object(
             "Message",
             insert(
-                HashMap::new(),
+                Fields::new(),
                 "v_message",
-                Value::Object("Message", HashMap::new())
+                Value::Object("Message", Fields::new())
             )
         ))
     );

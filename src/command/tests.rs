@@ -328,9 +328,9 @@ impl Fixture {
 
     fn build(name: &str, visible: bool) -> Self {
         use kiwi_schema::{
-            Def, DefKind, Field, Schema, TYPE_BOOL, TYPE_FLOAT, TYPE_STRING, TYPE_UINT, Value,
+            Def, DefKind, Field, Fields, Schema, TYPE_BOOL, TYPE_FLOAT, TYPE_STRING, TYPE_UINT,
+            Value,
         };
-        use std::collections::HashMap;
         let dir = TestDir::new();
         let field = |name: &str, type_id, value, is_array| Field {
             name: name.into(),
@@ -389,17 +389,17 @@ impl Fixture {
         let guid = |id| {
             Value::Object(
                 "GUID",
-                HashMap::from([("sessionID", Value::UInt(0)), ("localID", Value::UInt(id))]),
+                Fields::from([("sessionID", Value::UInt(0)), ("localID", Value::UInt(id))]),
             )
         };
         let message = Value::Object(
             "Message",
-            HashMap::from([(
+            Fields::from([(
                 "nodeChanges",
                 Value::Array(vec![
                     Value::Object(
                         "NodeChange",
-                        HashMap::from([
+                        Fields::from([
                             ("guid", guid(0)),
                             ("type", Value::Enum("NodeType", "DOCUMENT")),
                             ("name", Value::String("Document".into())),
@@ -407,7 +407,7 @@ impl Fixture {
                     ),
                     Value::Object(
                         "NodeChange",
-                        HashMap::from([
+                        Fields::from([
                             ("guid", guid(1)),
                             ("type", Value::Enum("NodeType", "FRAME")),
                             ("name", Value::String(name.into())),
@@ -415,7 +415,7 @@ impl Fixture {
                                 "parentIndex",
                                 Value::Object(
                                     "ParentIndex",
-                                    HashMap::from([
+                                    Fields::from([
                                         ("guid", guid(0)),
                                         ("position", Value::String("a".into())),
                                     ]),
@@ -425,7 +425,7 @@ impl Fixture {
                                 "size",
                                 Value::Object(
                                     "Vector",
-                                    HashMap::from([
+                                    Fields::from([
                                         ("x", Value::Float(16.0)),
                                         ("y", Value::Float(8.0)),
                                     ]),

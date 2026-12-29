@@ -82,16 +82,15 @@ fn directories_keep_their_own_files_and_cleanup() {
 /// A canvas holding a horizontal auto-layout component set (a state-group frame) with one
 /// hidden 24x16 component main (`SYMBOL`) whose auto-layout is off.
 pub(crate) fn component_set() -> kiwi_schema::Value<'static> {
-    use kiwi_schema::Value;
-    use std::collections::HashMap;
+    use kiwi_schema::{Fields, Value};
     let guid = |l| {
         Value::Object(
             "GUID",
-            HashMap::from([("sessionID", Value::UInt(0)), ("localID", Value::UInt(l))]),
+            Fields::from([("sessionID", Value::UInt(0)), ("localID", Value::UInt(l))]),
         )
     };
     let node = |l: u32, parent: Option<u32>, kind, extra: Vec<(&'static str, Value<'static>)>| {
-        let mut fields = HashMap::from([
+        let mut fields = Fields::from([
             ("guid", guid(l)),
             ("type", Value::Enum("NodeType", kind)),
             ("name", Value::String(format!("n{l}"))),
@@ -101,7 +100,7 @@ pub(crate) fn component_set() -> kiwi_schema::Value<'static> {
                 "parentIndex",
                 Value::Object(
                     "ParentIndex",
-                    HashMap::from([("guid", guid(p)), ("position", Value::String("a".into()))]),
+                    Fields::from([("guid", guid(p)), ("position", Value::String("a".into()))]),
                 ),
             );
         }
@@ -110,7 +109,7 @@ pub(crate) fn component_set() -> kiwi_schema::Value<'static> {
     };
     Value::Object(
         "Message",
-        HashMap::from([(
+        Fields::from([(
             "nodeChanges",
             Value::Array(vec![
                 node(0, None, "CANVAS", vec![]),
@@ -134,7 +133,7 @@ pub(crate) fn component_set() -> kiwi_schema::Value<'static> {
                             "size",
                             Value::Object(
                                 "Vector",
-                                HashMap::from([
+                                Fields::from([
                                     ("x", Value::Float(24.0)),
                                     ("y", Value::Float(16.0)),
                                 ]),

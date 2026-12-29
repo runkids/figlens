@@ -46,12 +46,12 @@ Release builds on Linux aarch64 with 4 CPU: `main` at `65c83918` (binary SHA-256
 
 | Case | Container, runs | Full decode | Lazy |
 |---|---|---:|---:|
-| All 8,000 screens, `tree` | 1 GB, one | refused, 0.18 s, 254 MB | refused, 0.15 s, 258 MB |
-| 1,115 screens (16,765,173 items, 0.43 MB file), `nodes` of one screen | 4 GB, median of 3 | 947 ms, 2,567 MB | 158 ms, 66 MB |
-| 1,100 screens, `nodes` of the whole page | 4 GB, median of 5 | 3,295 ms, 2,796 MB | 3,966 ms, 2,843 MB |
-| 500 screens, `nodes` of the whole page | 4 GB, median of 5 | 1,514 ms, 1,275 MB | 1,783 ms, 1,283 MB |
+| All 8,000 screens, `tree` | 1 GB, one | refused, 0.18 s, 254 MiB | refused, 0.15 s, 258 MiB |
+| 1,115 screens (16,765,173 items, 0.43 MB file), `nodes` of one screen | 4 GB, median of 3 | 947 ms, 2,567 MiB | 158 ms, 66 MiB |
+| 1,100 screens, `nodes` of the whole page | 4 GB, median of 5 | 3,295 ms, 2,796 MiB | 3,966 ms, 2,843 MiB |
+| 500 screens, `nodes` of the whole page | 4 GB, median of 5 | 1,514 ms, 1,275 MiB | 1,783 ms, 1,283 MiB |
 
 - The refusal is safe: in 1 GB the CLI exits 1 without output for each of eight commands, and the MCP server answers the next request.
-- A file just under the limit is not: this one needs about 153 bytes for each item, so in 1 GB the full decode of 1,115 screens is killed, the MCP server with it, or stalls. Do not raise the limit while a command decodes everything.
+- A file just under the limit is not: this one needed about 160 bytes for each item, so in 1 GiB the full decode of 1,115 screens was killed, the MCP server with it, or stalled. [Compact fields](performance.md#compact-kiwi-fields-2026-12-29-279) cut that to about 61 bytes and 981 MiB, which leaves little for the output; the table is from before. Do not raise the limit while a command decodes everything.
 - When a command reads every node, a lazy tree saves no memory and was 18-20% slower here.
 - Every layer is empty: one component without children or fills, and no blobs. The file says nothing about rendering.

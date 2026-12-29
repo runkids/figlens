@@ -128,7 +128,7 @@ fn exported_definition_ids_are_disjoint_and_repeatable() {
 
 #[test]
 fn diagnostics_preserve_drawn_stroke_warnings_and_other_sources() {
-    use kiwi_schema::Value;
+    use kiwi_schema::{Fields, Value};
     let mut bytes = Vec::new();
     for (command, x, y) in [(1u8, 0f32, 0f32), (2, 16., 0.), (2, 16., 4.), (2, 0., 4.)] {
         bytes.push(command);
@@ -136,10 +136,7 @@ fn diagnostics_preserve_drawn_stroke_warnings_and_other_sources() {
         bytes.extend(y.to_le_bytes());
     }
     bytes.push(0);
-    let blob = Value::Object(
-        "Blob",
-        std::collections::HashMap::from([("bytes", Value::Bytes(bytes))]),
-    );
+    let blob = Value::Object("Blob", Fields::from([("bytes", Value::Bytes(bytes))]));
     let tree = Tree {
         nodes: Default::default(),
         children: Default::default(),
@@ -557,7 +554,7 @@ fn a_nested_background_blur_replaces_its_parents_blur_too() {
 
 #[test]
 fn per_side_strokes_draw_with_a_zero_stroke_weight_from_geometry_or_the_box() {
-    use kiwi_schema::Value;
+    use kiwi_schema::{Fields, Value};
     // A 2px outside bottom stroke on a 16x10 box: Figma saves a 4px band centered on the edge.
     let mut bytes = Vec::new();
     for (command, x, y) in [(1u8, 0f32, 8f32), (2, 16., 8.), (2, 16., 12.), (2, 0., 12.)] {
@@ -566,10 +563,7 @@ fn per_side_strokes_draw_with_a_zero_stroke_weight_from_geometry_or_the_box() {
         bytes.extend(y.to_le_bytes());
     }
     bytes.push(0);
-    let blob = Value::Object(
-        "Blob",
-        std::collections::HashMap::from([("bytes", Value::Bytes(bytes))]),
-    );
+    let blob = Value::Object("Blob", Fields::from([("bytes", Value::Bytes(bytes))]));
     let tree = Tree {
         nodes: Default::default(),
         children: Default::default(),

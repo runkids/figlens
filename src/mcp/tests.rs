@@ -228,16 +228,15 @@ fn mcp_workflow_rejects_invalid_arguments_without_cli_fallback() {
 
 #[test]
 fn tree_json_nests_children_down_to_the_depth() {
-    use kiwi_schema::Value;
-    use std::collections::HashMap;
+    use kiwi_schema::{Fields, Value};
     let g = |l| {
         Value::Object(
             "GUID",
-            HashMap::from([("sessionID", Value::UInt(0)), ("localID", Value::UInt(l))]),
+            Fields::from([("sessionID", Value::UInt(0)), ("localID", Value::UInt(l))]),
         )
     };
     let node = |l: u32, parent: Option<u32>| {
-        let mut fields = HashMap::from([
+        let mut fields = Fields::from([
             ("guid", g(l)),
             ("type", Value::Enum("NodeType", "FRAME")),
             ("name", Value::String(format!("n{l}"))),
@@ -247,7 +246,7 @@ fn tree_json_nests_children_down_to_the_depth() {
                 "parentIndex",
                 Value::Object(
                     "ParentIndex",
-                    HashMap::from([("guid", g(p)), ("position", Value::String("a".into()))]),
+                    Fields::from([("guid", g(p)), ("position", Value::String("a".into()))]),
                 ),
             );
         }
@@ -255,7 +254,7 @@ fn tree_json_nests_children_down_to_the_depth() {
     };
     let message = Value::Object(
         "Message",
-        HashMap::from([(
+        Fields::from([(
             "nodeChanges",
             Value::Array(vec![node(0, None), node(1, Some(0)), node(2, Some(1))]),
         )]),
@@ -302,16 +301,15 @@ fn tree_prints_the_rest_types_nodes_uses() {
 
 #[test]
 fn tree_json_gives_top_level_nodes_their_first_visible_text() {
-    use kiwi_schema::Value;
-    use std::collections::HashMap;
+    use kiwi_schema::{Fields, Value};
     let g = |l| {
         Value::Object(
             "GUID",
-            HashMap::from([("sessionID", Value::UInt(0)), ("localID", Value::UInt(l))]),
+            Fields::from([("sessionID", Value::UInt(0)), ("localID", Value::UInt(l))]),
         )
     };
     let node = |l: u32, parent: u32, kind, text: Option<&str>, visible: bool| {
-        let mut fields = HashMap::from([
+        let mut fields = Fields::from([
             ("guid", g(l)),
             ("type", Value::Enum("NodeType", kind)),
             ("name", Value::String(format!("n{l}"))),
@@ -320,7 +318,7 @@ fn tree_json_gives_top_level_nodes_their_first_visible_text() {
                 "parentIndex",
                 Value::Object(
                     "ParentIndex",
-                    HashMap::from([
+                    Fields::from([
                         ("guid", g(parent)),
                         ("position", Value::String(format!("{l:02}"))),
                     ]),
@@ -328,14 +326,14 @@ fn tree_json_gives_top_level_nodes_their_first_visible_text() {
             ),
         ]);
         if let Some(text) = text {
-            let chars = HashMap::from([("characters", Value::String(text.into()))]);
+            let chars = Fields::from([("characters", Value::String(text.into()))]);
             fields.insert("textData", Value::Object("TextData", chars));
         }
         Value::Object("NodeChange", fields)
     };
     let message = Value::Object(
         "Message",
-        HashMap::from([(
+        Fields::from([(
             "nodeChanges",
             Value::Array(vec![
                 node(1, 0, "CANVAS", None, true),
@@ -385,16 +383,15 @@ fn tree_json_gives_top_level_nodes_their_first_visible_text() {
 
 #[test]
 fn tree_top_frames_lists_screens_in_pages_and_sections_for_frame_lists() {
-    use kiwi_schema::Value;
-    use std::collections::HashMap;
+    use kiwi_schema::{Fields, Value};
     let g = |l| {
         Value::Object(
             "GUID",
-            HashMap::from([("sessionID", Value::UInt(0)), ("localID", Value::UInt(l))]),
+            Fields::from([("sessionID", Value::UInt(0)), ("localID", Value::UInt(l))]),
         )
     };
     let node = |l: u32, parent: Option<u32>, kind, extra: Option<&'static str>| {
-        let mut fields = HashMap::from([
+        let mut fields = Fields::from([
             ("guid", g(l)),
             ("type", Value::Enum("NodeType", kind)),
             ("name", Value::String(format!("n{l}"))),
@@ -405,7 +402,7 @@ fn tree_top_frames_lists_screens_in_pages_and_sections_for_frame_lists() {
                 "parentIndex",
                 Value::Object(
                     "ParentIndex",
-                    HashMap::from([("guid", g(p)), ("position", position)]),
+                    Fields::from([("guid", g(p)), ("position", position)]),
                 ),
             );
         }
@@ -422,7 +419,7 @@ fn tree_top_frames_lists_screens_in_pages_and_sections_for_frame_lists() {
     };
     let message = Value::Object(
         "Message",
-        HashMap::from([(
+        Fields::from([(
             "nodeChanges",
             Value::Array(vec![
                 node(0, None, "DOCUMENT", None),

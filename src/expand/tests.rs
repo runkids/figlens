@@ -1,4 +1,5 @@
 use super::*;
+use kiwi_schema::Fields;
 
 fn v2(x: f64, y: f64) -> Vec2 {
     Vec2 { x, y }
@@ -1719,7 +1720,7 @@ fn an_unset_swap_property_keeps_the_default_main_and_its_children() {
 fn state_group_frames_are_component_sets() {
     let node = Value::Object(
         "NodeChange",
-        HashMap::from([
+        Fields::from([
             ("type", Value::Enum("NodeType", "FRAME")),
             ("isStateGroup", Value::Bool(true)),
         ]),
@@ -1829,27 +1830,27 @@ fn entries_on_the_same_path_keep_both_swap_and_size() {
     let guid = |s, l| {
         Value::Object(
             "GUID",
-            HashMap::from([("sessionID", Value::UInt(s)), ("localID", Value::UInt(l))]),
+            Fields::from([("sessionID", Value::UInt(s)), ("localID", Value::UInt(l))]),
         )
     };
     let path = || {
         Value::Object(
             "GUIDPath",
-            HashMap::from([("guids", Value::Array(vec![guid(7, 42)]))]),
+            Fields::from([("guids", Value::Array(vec![guid(7, 42)]))]),
         )
     };
     let size = Value::Object(
         "Vector",
-        HashMap::from([("x", Value::Float(10.0)), ("y", Value::Float(20.0))]),
+        Fields::from([("x", Value::Float(10.0)), ("y", Value::Float(20.0))]),
     );
     let list = Value::Array(vec![
         Value::Object(
             "SymbolOverride",
-            HashMap::from([("guidPath", path()), ("overriddenSymbolID", guid(18, 1))]),
+            Fields::from([("guidPath", path()), ("overriddenSymbolID", guid(18, 1))]),
         ),
         Value::Object(
             "SymbolOverride",
-            HashMap::from([("guidPath", path()), ("size", size)]),
+            Fields::from([("guidPath", path()), ("size", size)]),
         ),
     ]);
     let patch = &entries(Some(&list), None)["7:42"];

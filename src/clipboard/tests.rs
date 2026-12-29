@@ -180,35 +180,34 @@ fn base64_reverses_the_renderer_encoding() {
 
 #[test]
 fn the_report_names_missing_components_and_outlines_in_page_order() {
-    use kiwi_schema::Value as K;
-    use std::collections::HashMap;
+    use kiwi_schema::{Fields, Value as K};
     let guid = |l: u32| {
         K::Object(
             "GUID",
-            HashMap::from([("sessionID", K::UInt(1)), ("localID", K::UInt(l))]),
+            Fields::from([("sessionID", K::UInt(1)), ("localID", K::UInt(l))]),
         )
     };
     let node = |l: u32,
                 kind: &'static str,
                 parent: Option<(u32, &str)>,
                 extra: Vec<(&'static str, K<'static>)>| {
-        let mut fields = HashMap::from([("guid", guid(l)), ("type", K::Enum("NodeType", kind))]);
+        let mut fields = Fields::from([("guid", guid(l)), ("type", K::Enum("NodeType", kind))]);
         if let Some((p, position)) = parent {
             fields.insert(
                 "parentIndex",
                 K::Object(
                     "ParentIndex",
-                    HashMap::from([("guid", guid(p)), ("position", K::String(position.into()))]),
+                    Fields::from([("guid", guid(p)), ("position", K::String(position.into()))]),
                 ),
             );
         }
         fields.extend(extra);
         K::Object("NodeChange", fields)
     };
-    let symbol = K::Object("SymbolData", HashMap::from([("symbolID", guid(99))]));
+    let symbol = K::Object("SymbolData", Fields::from([("symbolID", guid(99))]));
     let message = K::Object(
         "Message",
-        HashMap::from([
+        Fields::from([
             ("pasteFileKey", K::String("KEY".into())),
             (
                 "nodeChanges",

@@ -500,6 +500,7 @@ pub fn to_json(value: &Value) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiwi_schema::Fields;
     use std::io::Write;
 
     /// Decodes the bytes of one entry alone and compares its links with the entry.
@@ -618,7 +619,7 @@ mod tests {
             let compact = Value::Bytes(bytes.clone());
             let legacy = Value::Array(bytes.iter().copied().map(Value::Byte).collect());
             assert_eq!(to_json(&compact), to_json(&legacy));
-            let object = |value| Value::Object("Blob", HashMap::from([("bytes", value)]));
+            let object = |value| Value::Object("Blob", Fields::from([("bytes", value)]));
             let blob = object(compact.clone());
             let tree = Tree {
                 nodes: HashMap::new(),
@@ -627,13 +628,13 @@ mod tests {
             };
             assert_eq!(tree.blob(0), Some(bytes));
             assert_eq!(tree.blob(1), None);
-            let hash = |value| Value::Object("Image", HashMap::from([("hash", value)]));
+            let hash = |value| Value::Object("Image", Fields::from([("hash", value)]));
             assert_eq!(to_json(&hash(compact)), to_json(&hash(legacy)));
         }
         assert_eq!(to_json(&Value::Bytes(vec![0, 255])), "<2 bytes>");
         let image = Value::Object(
             "Image",
-            HashMap::from([("hash", Value::Bytes(vec![0, 255]))]),
+            Fields::from([("hash", Value::Bytes(vec![0, 255]))]),
         );
         assert_eq!(to_json(&image)["hash"], "00ff");
     }
@@ -758,22 +759,19 @@ mod tests {
         let g = |s, l| {
             Value::Object(
                 "GUID",
-                std::collections::HashMap::from([
-                    ("sessionID", Value::UInt(s)),
-                    ("localID", Value::UInt(l)),
-                ]),
+                Fields::from([("sessionID", Value::UInt(s)), ("localID", Value::UInt(l))]),
             )
         };
         let change = |id: (u32, u32), parent: (u32, u32)| {
             Value::Object(
                 "NodeChange",
-                std::collections::HashMap::from([
+                Fields::from([
                     ("guid", g(id.0, id.1)),
                     (
                         "parentIndex",
                         Value::Object(
                             "ParentIndex",
-                            std::collections::HashMap::from([
+                            Fields::from([
                                 ("guid", g(parent.0, parent.1)),
                                 ("position", Value::String("a".into())),
                             ]),
@@ -785,13 +783,10 @@ mod tests {
         // 2:2 first sits under the document, then (last record) under 3:3, whose parent is 2:2.
         let message = Value::Object(
             "Message",
-            std::collections::HashMap::from([(
+            Fields::from([(
                 "nodeChanges",
                 Value::Array(vec![
-                    Value::Object(
-                        "NodeChange",
-                        std::collections::HashMap::from([("guid", g(0, 0))]),
-                    ),
+                    Value::Object("NodeChange", Fields::from([("guid", g(0, 0))])),
                     change((2, 2), (0, 0)),
                     change((3, 3), (2, 2)),
                     change((2, 2), (3, 3)),
@@ -807,23 +802,17 @@ mod tests {
         let g = |s, l| {
             Value::Object(
                 "GUID",
-                std::collections::HashMap::from([
-                    ("sessionID", Value::UInt(s)),
-                    ("localID", Value::UInt(l)),
-                ]),
+                Fields::from([("sessionID", Value::UInt(s)), ("localID", Value::UInt(l))]),
             )
         };
         let change = |id: (u32, u32), parent: Option<(u32, u32)>| {
-            let mut fields = std::collections::HashMap::from([("guid", g(id.0, id.1))]);
+            let mut fields = Fields::from([("guid", g(id.0, id.1))]);
             if let Some((s, l)) = parent {
                 fields.insert(
                     "parentIndex",
                     Value::Object(
                         "ParentIndex",
-                        std::collections::HashMap::from([
-                            ("guid", g(s, l)),
-                            ("position", Value::String("a".into())),
-                        ]),
+                        Fields::from([("guid", g(s, l)), ("position", Value::String("a".into()))]),
                     ),
                 );
             }
@@ -832,7 +821,7 @@ mod tests {
         // 2:2 and 3:3 are each other's parent; 4:4 hangs under the loop.
         let message = Value::Object(
             "Message",
-            std::collections::HashMap::from([(
+            Fields::from([(
                 "nodeChanges",
                 Value::Array(vec![
                     change((0, 0), None),
@@ -857,10 +846,7 @@ mod tests {
         let guid = |s, l| {
             Value::Object(
                 "GUID",
-                std::collections::HashMap::from([
-                    ("sessionID", Value::UInt(s)),
-                    ("localID", Value::UInt(l)),
-                ]),
+                Fields::from([("sessionID", Value::UInt(s)), ("localID", Value::UInt(l))]),
             )
         };
         assert_eq!(

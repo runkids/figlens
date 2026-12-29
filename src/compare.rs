@@ -424,11 +424,11 @@ mod tests {
 
     #[test]
     fn additive_semantics_have_separate_diff_categories() {
-        use kiwi_schema::Value as K;
+        use kiwi_schema::{Fields, Value as K};
         use serde_json::json;
         let node = K::Object(
             "Test",
-            HashMap::from([("type", K::Enum("NodeType", "FRAME"))]),
+            Fields::from([("type", K::Enum("NodeType", "FRAME"))]),
         );
         let tree = Tree {
             nodes: HashMap::from([("1:1".into(), &node)]),

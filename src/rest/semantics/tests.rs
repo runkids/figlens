@@ -1,5 +1,5 @@
 use super::*;
-use kiwi_schema::Value as K;
+use kiwi_schema::{Fields, Value as K};
 
 fn kiwi<'a>(v: &'a Json, field: &str) -> K<'a> {
     match v {
@@ -372,7 +372,7 @@ fn render_diagnostics_include_drawn_strokes_and_masks() {
         bytes.extend(y.to_le_bytes());
     }
     bytes.push(0);
-    let blob = K::Object("Blob", HashMap::from([("bytes", K::Bytes(bytes))]));
+    let blob = K::Object("Blob", Fields::from([("bytes", K::Bytes(bytes))]));
     for (weight, geometry, visible, expected) in [
         (4, true, true, true),
         (0, true, true, false),

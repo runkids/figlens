@@ -1,6 +1,6 @@
 # Kiwi Message Format
 
-Vendored from upstream `kiwi-schema` 0.2.1 (evanw/kiwi commit `fe3ca9484ac055ccd39fe144218ec11f720222ae`); figlens patches byte-array decoding to `Value::Bytes(Vec<u8>)`, with matching encoding, length and debug output.
+Vendored from upstream `kiwi-schema` 0.2.1 (evanw/kiwi commit `fe3ca9484ac055ccd39fe144218ec11f720222ae`); figlens patches byte-array decoding to `Value::Bytes(Vec<u8>)`, with matching encoding, length and debug output, and stores the fields of an object in `Fields` (`src/fields.rs`), an array sorted by name, instead of a `HashMap`.
 
 Kiwi is a schema-based binary format for efficiently encoding trees of data.
 It's inspired by Google's [Protocol Buffer](https://developers.google.com/protocol-buffers/) format but is simpler, has a more compact encoding, and has better support for optional fields.
