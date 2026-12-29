@@ -69,6 +69,7 @@ After all verified fixes pass their checks:
 
 4. Wait for the AI review of that head to complete and inspect its new findings and CI. Repeat the fix/check/push/review cycle for verified findings. A previous commit's clean review, a dispatch acknowledgement, an eyes reaction or green CI does not establish a clean current review.
 5. Report the PR link, reviewed head, review outcome and CI outcome separately. If an external review or check cannot complete, state what is still pending instead of reporting it as passed.
+6. The macOS lanes (`installation-macos`, `host-watch-macos`) skip pull requests, because their runners are scarce. Check them in the `main` run after the merge. When a change is specific to macOS, run `gh workflow run test.yaml --ref <branch>` before it.
 
 Keep private fixtures and local report paths out of public comments. Model planning quality, deterministic tests and visual acceptance are separate evidence; preserve their actual results throughout follow-up.
 
