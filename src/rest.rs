@@ -1437,7 +1437,7 @@ pub(crate) fn variable_id(r: &Json) -> Option<String> {
 
 /// The plugin's order of bound variables: library ones by key, then local ones by numeric guid.
 /// Plain node ids sort by the same numbers.
-fn variable_order(id: &str) -> (bool, String, u64, u64) {
+pub(crate) fn variable_order(id: &str) -> (bool, String, u64, u64) {
     let id = id.trim_start_matches("VariableID:");
     if let Some((key, _)) = id.split_once('/') {
         return (false, key.to_owned(), 0, 0);

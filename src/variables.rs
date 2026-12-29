@@ -4,7 +4,7 @@
 use serde_json::{Value as Json, json};
 
 use crate::Tree;
-use crate::rest::{Vars, alias, copies, guid, variables as file_variables};
+use crate::rest::{Vars, alias, copies, guid, variable_order, variables as file_variables};
 
 /// Variables referenced by the REST `document` (or, without one, every local variable).
 pub fn variables(tree: &Tree, document: Option<&Json>) -> Json {
@@ -19,7 +19,7 @@ pub fn variables(tree: &Tree, document: Option<&Json>) -> Json {
                 .flatten()
                 .filter(|v| v["type"] == "VARIABLE" && !v["key"].is_string())
                 .collect();
-            local.sort_by_key(|v| v["sortPosition"].as_str().unwrap_or("").to_owned());
+            in_panel_order(&mut local);
             for v in local {
                 push(
                     &mut ids,
@@ -42,7 +42,7 @@ pub fn in_collection(tree: &Tree, id: &str) -> Json {
             v["type"] == "VARIABLE" && collection_id(&v["variableSetID"]).as_deref() == Some(id)
         })
         .collect();
-    members.sort_by_key(|v| v["sortPosition"].as_str().unwrap_or("").to_owned());
+    in_panel_order(&mut members);
     let mut ids = Vec::new();
     for v in members {
         // A cached copy is bound by its library key and version, as `lookup` reads it back.
@@ -53,6 +53,17 @@ pub fn in_collection(tree: &Tree, id: &str) -> Json {
         push(&mut ids, own);
     }
     resolve(&vars, ids)
+}
+
+/// Sorts by `sortPosition`, which repeats between collections, then by id: `Vars` has no order
+/// of its own.
+fn in_panel_order(list: &mut [&Json]) {
+    list.sort_by_cached_key(|v| {
+        (
+            v["sortPosition"].as_str().unwrap_or("").to_owned(),
+            variable_order(&guid(&v["guid"]).unwrap_or_default()),
+        )
+    });
 }
 
 /// The snapshots of `ids` and of every variable they alias, their collections, and the ids
@@ -381,6 +392,74 @@ mod tests {
         assert_eq!(snapshot["variables"][0]["id"], "VariableID:vk/3:4");
         let tokens = crate::tokens::convert(&snapshot, id, "1:2").unwrap();
         assert_eq!(tokens["color"]["text"]["brand"]["$type"], "color");
+    }
+
+    #[test]
+    fn variables_sharing_a_position_are_listed_by_id() {
+        use kiwi_schema::Value as K;
+        let obj = |fields: Vec<(&'static str, K<'static>)>| {
+            K::Object("Test", fields.into_iter().collect())
+        };
+        let guid = |local| obj(vec![("sessionID", K::UInt(1)), ("localID", K::UInt(local))]);
+        let node = |kind, local, rest: Vec<(&'static str, K<'static>)>| {
+            let mut fields = vec![("type", K::Enum("NodeType", kind)), ("guid", guid(local))];
+            fields.extend(rest);
+            obj(fields)
+        };
+        // Two collections, each with a variable at `a`, `b` and so on; ids run against the
+        // positions, and 1:9 and 1:10 differ as numbers and as text.
+        let mut nodes = vec![
+            node("VARIABLE_SET", 1, vec![]),
+            node("VARIABLE_SET", 2, vec![]),
+        ];
+        for (local, set, position) in [
+            (10, 1, "a"),
+            (9, 2, "a"),
+            (8, 1, "b"),
+            (7, 2, "b"),
+            (6, 1, "c"),
+            (5, 1, "c"),
+        ] {
+            nodes.push(node(
+                "VARIABLE",
+                local,
+                vec![
+                    ("variableSetID", obj(vec![("guid", guid(set))])),
+                    ("sortPosition", K::String(position.into())),
+                ],
+            ));
+        }
+        let page = obj(vec![("type", K::Enum("NodeType", "CANVAS"))]);
+        let id = |n: &K| crate::guid_key(n.get("guid").unwrap()).unwrap();
+        let mut tree = Tree {
+            nodes: nodes.iter().map(|n| (id(n), n)).collect(),
+            children: [
+                ("0:0".into(), vec!["0:1".into()]),
+                ("0:1".into(), nodes.iter().map(id).collect()),
+            ]
+            .into(),
+            blobs: Vec::new(),
+        };
+        tree.nodes.insert("0:1".into(), &page);
+        let ids = |snapshot: Json| -> Vec<String> {
+            snapshot["variables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v["id"].as_str().unwrap()["VariableID:".len()..].to_owned())
+                .collect()
+        };
+        // Each call builds its own hash map, so an order left to the map shows up here.
+        for _ in 0..20 {
+            assert_eq!(
+                ids(variables(&tree, None)),
+                ["1:9", "1:10", "1:7", "1:8", "1:5", "1:6"]
+            );
+            assert_eq!(
+                ids(in_collection(&tree, "VariableCollectionId:1:1")),
+                ["1:10", "1:8", "1:5", "1:6"]
+            );
+        }
     }
 
     #[test]
