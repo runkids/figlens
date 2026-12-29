@@ -129,6 +129,13 @@ fn build(
     if !phase(&storage, &ws, prepared, cancel, state)? || cancel.load(Ordering::SeqCst) {
         return Ok(());
     }
+    // No search reads an index this large, so none would read a model layer of it.
+    if state
+        .lock()
+        .is_ok_and(|s| s["index"]["searchable"] == false)
+    {
+        return Ok(());
+    }
     if !visual && crate::semantic::profile::active(&storage)?.is_none() {
         return Ok(());
     }

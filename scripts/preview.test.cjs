@@ -232,6 +232,13 @@ test('the semantic line shows the running build and offers Enable only without a
   assert.deepEqual([textOnly.enable, textOnly.text], [false, 'Index of 0:1 ready. Local model bge-m3 unavailable: runtime missing.']);
   assert.equal(semanticSummary({scope: '0:1', index: current, models: {profiles: [{name: 'bge-m3', state: 'ready'}]}}, snap).enable, true);
   assert.match(semanticSummary({scope: '0:1', index: current, models: {profiles: []}, job: {running: false, report: {state: 'cancelled'}}}, snap).text, /Last build cancelled\./);
+  // An index past what one search reads is never called ready, and building it again changes nothing.
+  const large = {sources: [{indexed: [{scope: '0:1', current: true, snapshotId: snap, searchable: false, records: 228152}]}]};
+  for (const visual of [false, true]) {
+    const tooLarge = semanticSummary({scope: '0:1', index: large, models: {profiles: [{name: 'bge-m3', state: 'ready'}]}}, snap, visual);
+    assert.equal(tooLarge.enable, false);
+    assert.match(tooLarge.text, /^Index of 0:1 is too large to search \(228152 layers\)/);
+  }
   assert.deepEqual(semanticSummary({error: {message: 'Saved design changed'}}, snap), {text: 'Saved design changed', enable: false, running: false});
 });
 

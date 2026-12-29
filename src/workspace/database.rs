@@ -747,7 +747,7 @@ pub(super) fn sources(storage: &Storage, ws: &Opened) -> Result<Vec<Json>> {
         if ws.version >= 2 {
             let mut stmt = conn
                 .prepare(
-                    "SELECT p.scope, g.snapshot_id, g.complete, g.records, g.membership = s.membership
+                    "SELECT p.scope, g.snapshot_id, g.complete, g.records, g.membership = s.membership, g.stop
                      FROM published p JOIN generations g ON g.gen = p.gen
                      JOIN sources s ON s.source_id = p.source_id
                      WHERE p.source_id = ?1 ORDER BY p.published_ms DESC",
@@ -755,8 +755,10 @@ pub(super) fn sources(storage: &Storage, ws: &Opened) -> Result<Vec<Json>> {
                 .map_err(sql)?;
             let scopes = stmt
                 .query_map([&id], |r| {
+                    let records = r.get::<_, i64>(3)?;
                     Ok(json!({"scope": r.get::<_, String>(0)?, "snapshotId": r.get::<_, Option<String>>(1)?,
-                        "complete": r.get::<_, bool>(2)?, "records": r.get::<_, i64>(3)?,
+                        "complete": r.get::<_, bool>(2)?, "stop": r.get::<_, Option<String>>(5)?,
+                        "records": records, "searchable": !super::query::too_big(records),
                         "current": r.get::<_, bool>(4)?}))
                 })
                 .map_err(sql)?
@@ -789,6 +791,54 @@ pub(super) fn report(
     out
 }
 
+/// The search of an indexed scope. When some index is too large to search, the search of one
+/// that is not, or without any, the smaller scope each source needs first.
+fn search_steps(ws_id: &str, sources: &Json) -> Json {
+    // Nothing builds a source whose file is gone.
+    let scopes: Vec<(&Json, &Json)> = sources
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["present"] == true)
+        .flat_map(|s| {
+            let indexed = s["indexed"].as_array().into_iter().flatten();
+            indexed.map(move |i| (&s["sourceId"], i))
+        })
+        .collect();
+    let too_large = |i: &Json| i["searchable"] == false;
+    if !scopes.iter().any(|(_, i)| too_large(i)) {
+        return json!([{"tool": "search", "arguments": {"workspaceId": ws_id,
+            "node": "<an indexed scope>", "query": "<words>"}}]);
+    }
+    if let Some((source, i)) = scopes.iter().find(|(_, i)| !too_large(i)) {
+        return json!([{"tool": "search", "arguments": {"workspaceId": ws_id, "sourceId": source,
+            "node": i["scope"], "query": "<words>"}}]);
+    }
+    let mut steps: Vec<Json> = Vec::new();
+    for (source, i) in scopes {
+        // Scopes come latest first; one step per source is enough.
+        if steps.iter().all(|s| s["arguments"]["sourceId"] != *source) {
+            steps.push(super::query::narrower_step(
+                ws_id,
+                source.as_str().unwrap_or_default(),
+                i["scope"].as_str().unwrap_or_default(),
+                i["records"].as_i64().unwrap_or_default(),
+            ));
+        }
+    }
+    json!(steps)
+}
+
+/// The next steps of the jobs in `extra` that have not ended, if any.
+fn active_steps(extra: &Json) -> Option<Json> {
+    let steps: Vec<Json> = std::iter::once(&extra["job"])
+        .chain(extra["jobs"].as_array().into_iter().flatten())
+        .filter(|j| j["state"] == "queued" || j["state"] == "running")
+        .flat_map(|j| j["nextSteps"].as_array().cloned().unwrap_or_default())
+        .collect();
+    (!steps.is_empty()).then(|| json!(steps))
+}
+
 /// The report of an initialized workspace: its incarnation, locator and sources, plus `extra`.
 pub(super) fn opened_report(
     storage: &Storage,
@@ -802,8 +852,10 @@ pub(super) fn opened_report(
     extra["locator"] = ws.held.locator.report()?;
     extra["sources"] = json!(sources(storage, ws)?);
     if extra["nextSteps"].is_null() {
-        extra["nextSteps"] = json!([{"tool": "search", "arguments": {"workspaceId": ws.held.id,
-            "node": "<an indexed scope>", "query": "<words>"}}]);
+        let steps = search_steps(&ws.held.id, &extra["sources"]);
+        // A running build may be the smaller scope these steps ask for.
+        let running = active_steps(&extra).filter(|_| steps[0]["tool"] == "index");
+        extra["nextSteps"] = running.unwrap_or(steps);
     }
     Ok(report(
         place,

@@ -112,7 +112,8 @@ function semanticSummary(s, snapshotId, visual = false) {
         const p = job?.progress, done = p?.total ? ` ${p.units}/${p.total}` : '';
         return {text: `Indexing ${s.scope}: ${job?.kind === 'visual' ? 'visual layer' : job?.kind === 'embed' ? 'model layer' : 'text'} ${job?.stage || job?.state || 'starting'}${done}.`, enable: false, running};
     }
-    const indexed = (s.index?.sources || []).flatMap(x => x.indexed || []).some(i => i.scope === s.scope && i.current && i.snapshotId === snapshotId);
+    const indexed = (s.index?.sources || []).flatMap(x => x.indexed || []).find(i => i.scope === s.scope && i.current && i.snapshotId === snapshotId);
+    if (indexed?.searchable === false) return {text: `Index of ${s.scope} is too large to search (${indexed.records} layers): select a page or frame, check “Current selection only” and enable its index, or use Text mode, which needs none.`, enable: false, running};
     const profiles = (s.models?.profiles || []).filter(p => (p.modality || 'text') === (visual ? 'image' : 'text')), ready = profiles.find(p => p.state === 'ready');
     const model = ready ? `Local model ${ready.name} ready.`
         : profiles.length ? `Local model ${profiles[0].name} unavailable: ${profiles[0].reason}.`

@@ -15,6 +15,33 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) const QUERY_SOURCES: usize = 10;
 const QUERY_RECORDS: usize = 100_000;
 
+/// `QUERY_RECORDS`, or in debug builds `FIGLENS_TEST_QUERY_RECORDS`, so process tests pass the
+/// limit with a small file.
+pub(super) fn record_limit() -> usize {
+    #[cfg(debug_assertions)]
+    if let Some(n) = std::env::var("FIGLENS_TEST_QUERY_RECORDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return n;
+    }
+    QUERY_RECORDS
+}
+
+/// Whether a generation of `records` alone passes the envelope, so every search of it is refused.
+pub(super) fn too_big(records: i64) -> bool {
+    usize::try_from(records).unwrap_or(usize::MAX) > record_limit()
+}
+
+/// The step for `scope` of `source`, whose index no search can read: one node inside it, which
+/// the caller picks, gets an index of its own.
+pub(super) fn narrower_step(ws_id: &str, source: &str, scope: &str, records: i64) -> Json {
+    json!({"tool": "index", "requires": "node_choice",
+        "arguments": {"action": "refresh", "workspaceId": ws_id, "sourceId": source,
+            "scope": format!("<a node inside {scope}>")},
+        "why": format!("the index of {scope} in source {source} holds {records} records and one search reads at most {}, so every search of it is refused; run index refresh with the page or frame you need as scope (tree lists them) and search that node, or, for text only, search the .fig without an index (CLI: figlens search <file.fig> <query>; MCP: search with file and no workspaceId)", record_limit())})
+}
+
 use super::readiness::{Row, State, rows};
 
 /// Searches `req.scope` across the workspace's visible sources (or the `only` ones), ranked as
@@ -346,23 +373,12 @@ fn searched(
         }
         if label == "ready" {
             let gen_id = row.gen_id.expect("ready");
-            let records: i64 = tx
-                .query_row(
-                    "SELECT records FROM generations WHERE gen = ?1",
-                    [gen_id],
-                    |r| r.get(0),
-                )
-                .map_err(sql)?;
+            let records = row.records.expect("ready");
             sources_read += 1;
             records_read =
                 records_read.saturating_add(usize::try_from(records).unwrap_or(usize::MAX));
-            if sources_read > QUERY_SOURCES || records_read > QUERY_RECORDS {
-                return Err(work_limit(
-                    &ws_id,
-                    req,
-                    &rows,
-                    records as usize > QUERY_RECORDS,
-                ));
+            if sources_read > QUERY_SOURCES || records_read > record_limit() {
+                return Err(work_limit(&ws_id, req, &rows));
             }
             let index = search::store::load_with(&tx, gen_id, q.terms(), &mut spent, cancel)
                 .map_err(|e| unreadable_index(&ws_id, &row.id, e))?;
@@ -1137,26 +1153,43 @@ fn restrict(coverage: &mut Json) {
 }
 
 /// The search exceeds the query envelope: the registry and indexes stay as they are, and each
-/// visible source can be searched alone; a single source over the envelope needs a narrower
+/// visible source can be searched alone, but one over the envelope by itself needs a narrower
 /// indexed scope, a node the caller picks inside the current one.
-fn work_limit(ws_id: &str, req: &Request, rows: &[Row], one_too_big: bool) -> Box<dyn Error> {
-    let mut actions: Vec<Json> = rows
+fn work_limit(ws_id: &str, req: &Request, rows: &[Row]) -> Box<dyn Error> {
+    let mut large = Vec::new();
+    let actions: Vec<Json> = rows
         .iter()
-        .map(|r| {
-            json!({"action": "search_one_source", "requires": "none", "tool": "search",
-            "arguments": selectors(json!({"workspaceId": ws_id, "query": req.query, "sourceId": r.id}), req)})
+        // Nothing builds a source whose file is gone; its search says to restore it.
+        .map(|r| match r.records.filter(|n| too_big(*n) && Path::new(&r.path).is_file()) {
+            Some(records) => {
+                let mut step = narrower_step(ws_id, &r.id, &req.scope, records);
+                step["action"] = json!("index_narrower_scope");
+                large.push(step["why"].as_str().unwrap_or_default().to_owned());
+                step
+            }
+            None => json!({"action": "search_one_source", "requires": "none", "tool": "search",
+            "arguments": selectors(json!({"workspaceId": ws_id, "query": req.query, "sourceId": r.id}), req)}),
         })
         .collect();
-    if one_too_big {
-        actions.push(json!({"action": "index_narrower_scope", "requires": "node_choice", "tool": "index",
-            "arguments": {"action": "refresh", "workspaceId": ws_id, "scope": "<a node inside the current scope>"}}));
+    // Some clients show the model only this message, so it says what to do by itself.
+    let mut message = format!(
+        "this search would read more than {QUERY_SOURCES} sources or {} indexed records; search fewer sources or a narrower scope",
+        record_limit()
+    );
+    if let Some(why) = large.first() {
+        message = if rows.len() == 1 {
+            why.clone()
+        } else {
+            format!(
+                "{message}. {} of its {} sources cannot be searched even alone: {why}",
+                large.len(),
+                rows.len()
+            )
+        };
     }
-    FigError::new(
-        ErrorKind::QueryWorkLimit,
-        format!("this search would read more than {QUERY_SOURCES} sources or {QUERY_RECORDS} indexed records; search fewer sources or a narrower scope"),
-    )
-    .with_recovery(json!(actions))
-    .into()
+    FigError::new(ErrorKind::QueryWorkLimit, message)
+        .with_recovery(json!(actions))
+        .into()
 }
 
 /// A stored index this binary cannot read: rebuilding it is the recovery. A query budget

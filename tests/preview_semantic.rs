@@ -440,6 +440,32 @@ fn enable_awaits_a_build_another_process_runs_before_it_ends() {
 }
 
 #[test]
+fn enable_of_a_scope_too_large_to_search_builds_no_visual_layer() {
+    let owned = test_support::TestDir::new();
+    let root = std::path::absolute(owned.join("")).unwrap();
+    let limit = [("FIGLENS_TEST_QUERY_RECORDS", Path::new("7"))];
+    let viewer = Viewer::start(&root, &limit);
+    viewer.enable(1, r#"{"scope":"0:0","visual":true}"#);
+    let large = viewer.settled(1, "0:0");
+    let job = &large["job"]["report"];
+    assert_eq!(
+        (job["kind"].as_str(), job["state"].as_str()),
+        (Some("prepare"), Some("succeeded"))
+    );
+    assert_eq!(
+        large["index"]["sources"][0]["indexed"][0]["searchable"],
+        false
+    );
+    // What the page then says to use still answers.
+    let text = viewer.get("search/1?q=First+success");
+    assert_eq!(text["results"][0]["ref"]["nodeId"], "0:1", "{text}");
+    // A frame inside it still gets both layers.
+    viewer.enable(1, r#"{"scope":"0:1","visual":true}"#);
+    let small = viewer.settled(1, "0:1");
+    assert_eq!(small["job"]["report"]["kind"], "visual", "{small}");
+}
+
+#[test]
 fn visual_enable_thumbnail_image_and_ref_queries_are_one_revision_bound_workflow() {
     let owned = test_support::TestDir::new();
     let root = std::path::absolute(owned.join("")).unwrap();

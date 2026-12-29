@@ -13,6 +13,7 @@ fn row() -> Row {
         bytes: Some(10),
         mtime_ns: Some(0),
         verified_ms: Some(0),
+        records: Some(1),
     }
 }
 

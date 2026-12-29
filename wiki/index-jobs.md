@@ -60,16 +60,16 @@ Hard refusals, checked before the work they bound:
 
 | Limit | Value | When crossed |
 |---|---|---|
-| Ready sources one workspace search reads | 10 | `query_work_limit` before the generation that would cross it loads; recovery lists one search per visible source, keeping the request's node and filters (not its cursor) |
-| Records of those generations in total | 100,000 (not 10 times a per-source cap) | the same, plus `index_narrower_scope` when one source alone exceeds it |
+| Ready sources one workspace search reads | 10 | `query_work_limit` before the generation that would cross it loads; recovery lists one search per visible source that fits alone, keeping the request's node and filters (not its cursor) |
+| Records of those generations in total | 100,000 (not 10 times a per-source cap) | the same, but `index_narrower_scope` for a source that alone exceeds it, also named in the message. It still publishes for `usages`: `indexed[]` and the job's `index` say `searchable: false` (that index alone, not its readiness), `nextSteps` ask for a node inside it, and no embed or visual job follows a build |
 | Record text and edge targets and evidence one query copies over all its loads, checked before copying | 512 MiB | `query_work_limit`, never `index_incompatible` |
-| One scope extraction (build) | `WORK` 10M units | the generation is partial with `work_limit` |
+| One scope extraction (build) | `WORK` 10M units, `BYTES` 512 MiB (relations included) | the generation is partial; `stop` in `indexed[]` and the job's `index` names `work_limit` or `byte_limit` |
 | Main database file | `DISK_CAP` 2 GiB: a hard `max_page_count` ceiling on builds at 2 GiB less 64 MiB headroom, or the current size when already larger (no growth, freed pages reused) | the build fails; the prior generation serves |
 | A generation's serialized metadata (pages, roots, ancestors, as JSON) | 64 MiB, the size a search reads back | the build fails `parse_budget_exceeded` before writing any row; the prior generation serves |
 | WAL | `WAL_CAP` 64 MiB threshold after each batch; one batch's pages over it at most | the build fails `workspace_busy`; the prior generation serves |
 | Published scopes per source, active jobs per workspace | 8, 16 | oldest scope retired; submit refused |
 
-The registry and every published index stay when a search exceeds the envelope. Measured: one source of 36,171 records and the two- and eleven-source test corpora; not a corpus near 100,000 records over 10 sources.
+The registry and every published index stay when a search exceeds the envelope.
 
 ## Measurements
 
@@ -91,9 +91,9 @@ Measured at `fd8d4bf` (the contended and base rows at `ba08580`) in Docker (linu
 - Hashing the 57 MiB file takes about 26 ms; verify re-hashes the source.
 - Cancel to terminal state with no worker left, x20 per stage, max: 132, 121, 104, 186, 137 ms (stage to verify).
 - Parity: 36 queries and filters, page 2 included, match stateless search.
-- Stage times come from a 2 ms poll of the job row; rebuild timings include the fenced publication. `find` and `inspect` output is byte-identical to the base; stateless search adds only `coverage.layers.relations`.
+- Stage times: a 2 ms poll of the job row; rebuild timings include publication.
 
-Worker memory is the whole `.fig`'s parse plus a tracked scope's previous generation. Not measured yet: a cold OS cache, native Windows and macOS, and a corpus near the 100,000-record, 10-source envelope.
+Worker memory is the whole `.fig`'s parse plus a tracked scope's previous generation. Not measured yet: a cold OS cache, native Windows and macOS, 100,000 records over 10 sources.
 
 ## Tests
 

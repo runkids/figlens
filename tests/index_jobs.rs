@@ -2190,6 +2190,294 @@ fn a_search_past_the_query_envelope_is_a_work_limit_with_narrower_searches_not_a
     assert_eq!(status["sources"].as_array().unwrap().len(), 11);
 }
 
+/// The fixture's document holds 8 records and its frame `0:1` 6: past this limit only the
+/// document is too large to search.
+const SMALL_LIMIT: (&str, &str) = ("FIGLENS_TEST_QUERY_RECORDS", "7");
+
+/// `args` run with `SMALL_LIMIT`: whether it succeeded, its reply and its recovery actions.
+fn limited(env: &Env, args: &[&str]) -> (bool, Value, Value) {
+    let out = env
+        .command(args, None)
+        .env(SMALL_LIMIT.0, SMALL_LIMIT.1)
+        .output()
+        .unwrap();
+    let recovery = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .last()
+        .and_then(|l| serde_json::from_str::<Value>(l).ok())
+        .map_or(Value::Null, |v| v["recovery"].clone());
+    let reply = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    (out.status.success(), reply, recovery)
+}
+
+#[test]
+fn an_index_too_large_to_search_names_a_smaller_scope_instead_of_a_refused_search() {
+    let env = Env::new();
+    let fig = env.fig("a.fig");
+    let file = fig.to_str().unwrap();
+    let (ok, whole, _) = limited(&env, &["index", "prepare", file, "--scope", "0:0"]);
+    assert!(ok, "{whole}");
+    let source = &whole["source"]["sourceId"];
+    let indexed = &whole["sources"][0]["indexed"][0];
+    assert_eq!(
+        (&indexed["records"], &indexed["searchable"]),
+        (&json!(8), &json!(false))
+    );
+    assert_eq!(
+        whole["job"]["index"],
+        json!({"records": 8, "complete": true, "stop": null, "searchable": false})
+    );
+    // The job and the whole reply both name one index call, for a node inside the scope.
+    for steps in [&whole["job"]["nextSteps"], &whole["nextSteps"]] {
+        assert_eq!(steps.as_array().unwrap().len(), 1, "{steps}");
+        assert_eq!(steps[0]["tool"], "index", "{steps}");
+        assert_eq!(steps[0]["requires"], "node_choice");
+        let arguments = &steps[0]["arguments"];
+        assert_eq!(
+            (
+                &arguments["action"],
+                &arguments["sourceId"],
+                &arguments["scope"]
+            ),
+            (&json!("refresh"), source, &json!("<a node inside 0:0>"))
+        );
+    }
+    let job = whole["job"]["jobId"].as_str().unwrap();
+    let (_, status, _) = limited(&env, &["jobs", "status", job]);
+    assert_eq!(status["nextSteps"], whole["job"]["nextSteps"]);
+    // Followed with a node of the caller's choice, that step gives an index a search reads.
+    let source = source.as_str().unwrap();
+    let ws = whole["workspaceId"].as_str().unwrap();
+    let step = [
+        "index", "refresh", "--id", ws, "--source", source, "--scope", "0:1",
+    ];
+    let (ok, narrow, _) = limited(&env, &step);
+    assert!(ok, "{narrow}");
+    assert_eq!(narrow["jobs"][0]["index"]["searchable"], true);
+    assert_eq!(narrow["jobs"][0]["nextSteps"][0]["tool"], "search");
+    assert_eq!(narrow["nextSteps"][0]["arguments"]["node"], "0:1");
+    assert_eq!(narrow["nextSteps"][0]["arguments"]["sourceId"], source);
+    let (ok, found, _) = limited(&env, &["search", "--id", ws, "ready", "--node", "0:1"]);
+    assert!(ok && found["state"] == "ready", "{found}");
+    // Two scopes of one source too large to search still take one step.
+    let both = env
+        .command(&["index", "status", "--id", ws], None)
+        .env(SMALL_LIMIT.0, "1")
+        .output()
+        .unwrap();
+    let both: Value = serde_json::from_slice(&both.stdout).unwrap();
+    assert_eq!(both["nextSteps"].as_array().unwrap().len(), 1, "{both}");
+    // The published index still answers what reads it without loading every record.
+    let (ok, usages, _) = limited(&env, &["usages", "--id", ws, "0:1", "--scope", "0:0"]);
+    assert!(ok && usages["definition"]["state"] == "indexed", "{usages}");
+    // Within the limit, the same index is searchable and offers its search.
+    let job = env.json(&["jobs", "status", job]);
+    assert_eq!(
+        (&job["index"]["searchable"], &job["nextSteps"][0]["tool"]),
+        (&json!(true), &json!("search"))
+    );
+    assert!(env.run(&["search", "--id", ws, "ready"]).status.success());
+}
+
+#[test]
+fn a_refused_search_offers_only_the_sources_one_search_can_read() {
+    let env = Env::new();
+    let project = env.dir.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let dir = std::fs::canonicalize(project).unwrap();
+    let dir = dir.to_str().unwrap();
+    let prepare = |name: &str| {
+        let fig = env.fig(name);
+        let file = fig.to_str().unwrap();
+        let args = ["index", "prepare", file, "--workspace", dir];
+        env.json(&[&args[..], &["--scope", "0:0"]].concat())
+    };
+    let prepared = prepare("a.fig");
+    let a = prepared["source"]["sourceId"].clone();
+    let (ok, _, alone) = limited(&env, &["search", "--workspace", dir, "ready"]);
+    assert!(!ok);
+    let offered = |recovery: &Value| -> Vec<(Value, Value)> {
+        let pair = |a: &Value| (a["action"].clone(), a["arguments"]["sourceId"].clone());
+        recovery.as_array().unwrap().iter().map(pair).collect()
+    };
+    let narrower = json!("index_narrower_scope");
+    assert_eq!(offered(&alone), [(narrower.clone(), a.clone())]);
+    // A client may show the model only the message, so that names the index call too.
+    let refused = env
+        .command(&["search", "--workspace", dir, "ready"], None)
+        .env(SMALL_LIMIT.0, SMALL_LIMIT.1)
+        .output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&refused.stderr);
+    let message = message.lines().next().unwrap();
+    assert!(
+        message.contains(&format!(
+            "in source {} holds 8 records",
+            a.as_str().unwrap()
+        )) && message.contains("index refresh")
+            && message.contains("for text only")
+            && !message.contains("of its 1 sources"),
+        "{message}"
+    );
+    // Two sources that fit alone and not together are still offered one by one.
+    let b = prepare("b.fig")["source"]["sourceId"].clone();
+    let both = env
+        .command(&["search", "--workspace", dir, "ready"], None)
+        .env(SMALL_LIMIT.0, "8")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&both.stderr);
+    let both: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+    let one = json!("search_one_source");
+    assert_eq!(
+        offered(&both["recovery"]),
+        [(one.clone(), a.clone()), (one.clone(), b.clone())],
+        "{stderr}"
+    );
+    // With its file gone no refresh of a source can work: its search says what to restore.
+    std::fs::remove_file(env.dir.join("a.fig")).unwrap();
+    let (_, _, gone) = limited(&env, &["search", "--workspace", dir, "ready"]);
+    assert_eq!(offered(&gone), [(one, a), (narrower, b.clone())]);
+    let both = env
+        .command(&["search", "--workspace", dir, "ready"], None)
+        .env(SMALL_LIMIT.0, SMALL_LIMIT.1)
+        .output()
+        .unwrap();
+    let both = String::from_utf8_lossy(&both.stderr);
+    assert!(
+        both.contains("1 of its 2 sources cannot be searched even alone"),
+        "{both}"
+    );
+    let job = prepared["job"]["jobId"].as_str().unwrap();
+    let (_, job, _) = limited(&env, &["jobs", "status", job]);
+    assert_eq!(job["index"]["searchable"], false, "{job}");
+    assert_eq!(job["nextSteps"][0]["tool"], "search", "{job}");
+    let (_, status, _) = limited(&env, &["index", "status", "--workspace", dir]);
+    let steps = status["nextSteps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert_eq!(steps[0]["arguments"]["sourceId"], b);
+}
+
+#[test]
+fn next_to_a_source_too_large_to_search_the_offered_search_names_one_that_fits() {
+    let env = Env::new();
+    let project = env.dir.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let dir = std::fs::canonicalize(project).unwrap();
+    let dir = dir.to_str().unwrap();
+    let mut done = Vec::new();
+    for name in ["large.fig", "small.fig"] {
+        let fig = env.fig(name);
+        let file = fig.to_str().unwrap();
+        let args = ["index", "prepare", file, "--workspace", dir];
+        done.push(env.json(&[&args[..], &["--scope", "0:0"]].concat()));
+    }
+    // Both copies hold 8 records, so the stored count makes one of them the large source.
+    let large = done[0]["source"]["sourceId"].as_str().unwrap();
+    let db = rusqlite::Connection::open(done[0]["paths"]["database"].as_str().unwrap()).unwrap();
+    db.execute(
+        "UPDATE generations SET records = 100001 WHERE source_id = ?1",
+        [large],
+    )
+    .unwrap();
+    let ws = done[0]["workspaceId"].as_str().unwrap();
+    let whole = env.run(&["search", "--id", ws, "ready"]);
+    assert!(!whole.status.success());
+    let job = done[1]["job"]["jobId"].as_str().unwrap();
+    let job = env.json(&["jobs", "status", job]);
+    let status = env.json(&["index", "status", "--id", ws]);
+    for steps in [&job["nextSteps"], &status["nextSteps"]] {
+        let arguments = &steps[0]["arguments"];
+        let (node, source) = (&arguments["node"], &arguments["sourceId"]);
+        let found = env.json(&[
+            "search",
+            "--id",
+            ws,
+            "--node",
+            node.as_str().unwrap(),
+            "--source",
+            source.as_str().unwrap(),
+            "ready",
+        ]);
+        assert_eq!(found["state"], "ready", "{steps}");
+    }
+}
+
+#[test]
+fn a_partial_index_says_so_and_why_in_the_job_and_the_source() {
+    let env = Env::new();
+    let fig = env.fig("a.fig");
+    let file = fig.to_str().unwrap();
+    let done = env.json(&["index", "prepare", file, "--scope", "0:0"]);
+    env.json(&["index", "rebuild", "--file", file]);
+    // A small file never stops a build, so its stored outcome is changed to a stopped one: only
+    // the published index's, which the first job then reports too.
+    let db = rusqlite::Connection::open(done["paths"]["database"].as_str().unwrap()).unwrap();
+    db.execute(
+        "UPDATE generations SET complete = 0, stop = 'byte_limit'
+         WHERE gen IN (SELECT gen FROM published)",
+        [],
+    )
+    .unwrap();
+    let job = env.json(&["jobs", "status", done["job"]["jobId"].as_str().unwrap()]);
+    let status = env.json(&["index", "status", "--file", file]);
+    for index in [&job["index"], &status["sources"][0]["indexed"][0]] {
+        assert_eq!(
+            (&index["complete"], &index["stop"]),
+            (&json!(false), &json!("byte_limit")),
+            "{index}"
+        );
+    }
+}
+
+#[test]
+fn mcp_job_status_says_an_index_is_too_large_to_search() {
+    let env = Env::new();
+    let fig = env.fig("a.fig");
+    let start = |limit: &str| {
+        let mut command = env.command(&["mcp"], None);
+        command.env(SMALL_LIMIT.0, limit);
+        Mcp::spawn(command)
+    };
+    let mut mcp = start(SMALL_LIMIT.1);
+    let started = mcp.call(
+        "index",
+        json!({"action": "prepare", "file": fig, "scope": "0:0"}),
+    );
+    let finished = |mcp: &mut Mcp, job: &Value| loop {
+        let reply = mcp.call("jobs", json!({"action": "status", "jobId": job}));
+        let status = reply["structuredContent"].clone();
+        if !["queued", "running"].contains(&status["state"].as_str().unwrap()) {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let steps = |reply: &Value| reply["structuredContent"]["nextSteps"].clone();
+    let done = finished(&mut mcp, &started["structuredContent"]["job"]["jobId"]);
+    assert_eq!(done["index"]["searchable"], false, "{done}");
+    assert_eq!(done["nextSteps"][0]["requires"], "node_choice", "{done}");
+    let mut step = done["nextSteps"][0]["arguments"].clone();
+    step["scope"] = json!("0:1");
+    let narrow = mcp.call("index", step);
+    // While the smaller scope builds, the reply does not ask for another one.
+    assert_eq!(steps(&narrow)[0]["tool"], "jobs", "{narrow}");
+    let narrow = finished(&mut mcp, &narrow["structuredContent"]["jobs"][0]["jobId"]);
+    let mut search = narrow["nextSteps"][0]["arguments"].clone();
+    search["query"] = json!("ready");
+    let found = mcp.call("search", search.clone());
+    assert_eq!(found["isError"], false, "{found}");
+    // A rebuild leaves the published index serving, so its search stays offered meanwhile.
+    let rebuilding = mcp.call(
+        "index",
+        json!({"action": "rebuild", "workspaceId": search["workspaceId"], "scope": "0:1"}),
+    );
+    assert_eq!(steps(&rebuilding)[0]["tool"], "search", "{rebuilding}");
+    // The same while a prepare builds, here with every published scope too large.
+    let page = json!({"action": "prepare", "file": fig, "scope": "0:10"});
+    let preparing = start("1").call("index", page);
+    assert_eq!(steps(&preparing)[0]["tool"], "jobs", "{preparing}");
+}
+
 #[test]
 fn rebuild_narrowed_to_one_source_and_scope_builds_only_that_one_even_when_unchanged() {
     let env = Env::new();

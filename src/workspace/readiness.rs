@@ -14,6 +14,8 @@ pub(super) struct Row {
     pub(super) bytes: Option<i64>,
     pub(super) mtime_ns: Option<i64>,
     pub(super) verified_ms: Option<i64>,
+    /// Records its published generation of the scope holds.
+    pub(super) records: Option<i64>,
 }
 
 pub(super) fn mtime_ns(t: SystemTime) -> i64 {
@@ -27,7 +29,7 @@ pub(super) fn rows(tx: &rusqlite::Transaction, scope: &str) -> Result<Vec<Row>> 
     let mut stmt = tx
         .prepare(
             "SELECT s.source_id, s.path, s.membership, p.gen, g.membership, g.snapshot_id,
-             g.versions, n.bytes, n.mtime_ns, n.verified_ms
+             g.versions, n.bytes, n.mtime_ns, n.verified_ms, g.records
              FROM sources s
              LEFT JOIN published p ON p.source_id = s.source_id AND p.scope = ?1
              LEFT JOIN generations g ON g.gen = p.gen
@@ -48,6 +50,7 @@ pub(super) fn rows(tx: &rusqlite::Transaction, scope: &str) -> Result<Vec<Row>> 
                 bytes: r.get(7)?,
                 mtime_ns: r.get(8)?,
                 verified_ms: r.get(9)?,
+                records: r.get(10)?,
             })
         })
         .map_err(sql)?

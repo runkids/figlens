@@ -143,9 +143,6 @@ pub fn layer(conn: &Connection, gen_id: i64, profile: &str) -> rusqlite::Result<
 /// One batch of texts to vectors, in order: the embedder a model worker runs in its own process.
 pub type Embed = Box<dyn FnMut(&[String]) -> Result<Vec<Vec<f32>>, Box<dyn Error>>>;
 
-/// Records one embed generation loads, as a workspace search reads at most.
-const RECORDS: i64 = 100_000;
-
 /// The hidden `__model-worker <workspace dir> <jobId>` of a profile's runtime: runs one embed
 /// job's attempt in this process and returns the JSON line it prints. `load` reads the model
 /// weights of the profile it is given, after its executable and pinned files were verified
@@ -308,10 +305,11 @@ fn embed_work(
             |r| r.get(0),
         )
         .map_err(sql)?;
-    if records > RECORDS {
+    // One search reads no more, so a larger generation's layer would never be used.
+    if super::query::too_big(records) {
         return Err(FigError::new(
             ErrorKind::QueryWorkLimit,
-            format!("the index holds {records} records, more than the {RECORDS} one model layer embeds; index a narrower scope"),
+            format!("the index holds {records} records, more than the {} one model layer embeds; index a narrower scope", super::query::record_limit()),
         )
         .into());
     }

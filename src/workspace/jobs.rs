@@ -345,11 +345,29 @@ pub(crate) fn report_job(conn: &Connection, dir: &Path, job_id: &str) -> Result<
         .and_then(|e| serde_json::from_str(&e).ok())
         .unwrap_or(Json::Null);
     let ws = job_id.split('.').next().unwrap_or_default();
-    let next = match state.as_str() {
-        "queued" | "running" => {
+    // What the scope serves now: a search reads its published generation, not this job's.
+    let index: Option<(i64, bool, Option<String>, String)> = conn
+        .query_row(
+            "SELECT g.records, g.complete, g.stop, s.path FROM published p
+             JOIN generations g ON g.gen = p.gen JOIN sources s ON s.source_id = p.source_id
+             WHERE p.source_id = ?1 AND p.scope = ?2",
+            [&source, &scope],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(sql)?;
+    let large = index.as_ref().filter(|i| super::query::too_big(i.0));
+    // Nothing builds a source whose file is gone; its search says to restore it.
+    let narrow = large.filter(|i| Path::new(&i.3).is_file()).map(|i| i.0);
+    let next = match (state.as_str(), narrow) {
+        ("queued" | "running", _) => {
             json!([{"tool": "jobs", "arguments": {"action": "status", "jobId": job_id}}])
         }
-        "interrupted" | "failed" | "cancelled" => {
+        // No search reads this index, nor a model layer of it.
+        (_, Some(records)) if state == "succeeded" || !lane(&kind).is_empty() => {
+            json!([super::query::narrower_step(ws, &source, &scope, records)])
+        }
+        ("interrupted" | "failed" | "cancelled", _) => {
             // A rebuild again, so an unchanged snapshot is not reused instead of repaired; an
             // embed or visual again, so no text build is repeated for a model layer.
             let action = match kind.as_str() {
@@ -362,14 +380,14 @@ pub(crate) fn report_job(conn: &Connection, dir: &Path, job_id: &str) -> Result<
             "workspaceId": ws, "sourceId": source, "scope": scope},
             "why": format!("a {action} starts the build again as a new attempt; the previous index keeps serving")}])
         }
-        "succeeded" if kind == "embed" => {
-            json!([{"tool": "search", "arguments": {"workspaceId": ws, "node": scope, "query": "<words>", "mode": "semantic"}}])
+        ("succeeded", _) if kind == "embed" => {
+            json!([{"tool": "search", "arguments": {"workspaceId": ws, "sourceId": source, "node": scope, "query": "<words>", "mode": "semantic"}}])
         }
-        "succeeded" if kind == "visual" => {
-            json!([{"tool": "search", "arguments": {"workspaceId": ws, "node": scope, "image": "<png path>"}}])
+        ("succeeded", _) if kind == "visual" => {
+            json!([{"tool": "search", "arguments": {"workspaceId": ws, "sourceId": source, "node": scope, "image": "<png path>"}}])
         }
-        "succeeded" => {
-            json!([{"tool": "search", "arguments": {"workspaceId": ws, "node": scope, "query": "<words>"}}])
+        ("succeeded", _) => {
+            json!([{"tool": "search", "arguments": {"workspaceId": ws, "sourceId": source, "node": scope, "query": "<words>"}}])
         }
         _ => json!([]),
     };
@@ -377,6 +395,10 @@ pub(crate) fn report_job(conn: &Connection, dir: &Path, job_id: &str) -> Result<
         "state": state, "stage": stage, "progress": {"units": done, "total": total},
         "cancelRequested": cancel, "attempt": attempt, "generation": gen_id, "error": error,
         "createdMs": created, "heartbeatMs": beat, "finishedMs": finished, "nextSteps": next});
+    if let Some((records, complete, stop, _)) = index.as_ref().filter(|_| state == "succeeded") {
+        report["index"] = json!({"records": records, "complete": complete, "stop": stop,
+            "searchable": large.is_none()});
+    }
     // The scopes this job's publication retired under the scope cap, kept with the job.
     if let Some(evicted) = evicted.and_then(|e| serde_json::from_str::<Json>(&e).ok()) {
         report["evictedScopes"] = evicted;
@@ -2948,10 +2970,18 @@ pub fn embed(
     )
 }
 
+/// Whether `report` is a succeeded text job whose index a model layer can serve: no search reads
+/// one too large to search, so no layer of it is proposed.
+fn takes_layer(report: &Json) -> bool {
+    report["state"] == "succeeded"
+        && report["kind"].as_str().is_some_and(|k| lane(k).is_empty())
+        && report["index"]["searchable"] != false
+}
+
 /// Whether succeeded text job `report`'s generation has no ready model layer under the active
 /// profile; `None` without a profile, or when the layer cannot be read.
 fn layer_missing(storage: &Storage, report: &Json) -> Option<bool> {
-    if report["state"] != "succeeded" || !lane(report["kind"].as_str()?).is_empty() {
+    if !takes_layer(report) {
         return None;
     }
     let profile = crate::semantic::profile::active(storage).ok()??;
@@ -3026,7 +3056,7 @@ pub fn visual(
 /// generation has its layer when the hash layer, and with a vision profile configured its
 /// vision layer, are `ready` or `partial` and still of this renderer.
 fn visual_missing(storage: &Storage, report: &Json) -> Option<bool> {
-    if report["state"] != "succeeded" || !lane(report["kind"].as_str()?).is_empty() {
+    if !takes_layer(report) {
         return None;
     }
     let select = Select::Id(report["workspaceId"].as_str()?.to_owned());

@@ -280,9 +280,11 @@ usage:
                                              create or reuse a local workspace and register the file;
                                              source-scoped, or the --workspace project directory's; with
                                              --scope, build and publish that node's search index (0:0 for the
-                                             whole file), progress on stderr; prints workspaceId, sourceId,
-                                             incarnation, job, paths and roots. --replace-unavailable with a new
-                                             --storage recreates an unusable workspace there, old files kept
+                                             whole file; a search reads at most 100,000 layers, so give a
+                                             larger file a page or frame), progress on stderr; prints
+                                             workspaceId, sourceId, incarnation, job, paths and roots.
+                                             --replace-unavailable with a new --storage recreates an
+                                             unusable workspace there, old files kept
   figlens index refresh <select> [--source ID] [--scope NODE] [--request-id ID]
                                              rebuild the published scopes whose .fig changed
   figlens index rebuild <select> [--source ID] [--scope NODE] [--request-id ID]
@@ -1516,6 +1518,7 @@ fn finish_jobs(
     if !outcome.run.is_empty() || report["job"].is_object() || report["jobs"].is_array() {
         let now = figlens::workspace::status(storage, &Select::Id(ws))?;
         report["sources"] = now["sources"].clone();
+        report["nextSteps"] = now["nextSteps"].clone();
     }
     Ok(report)
 }

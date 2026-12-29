@@ -1784,6 +1784,62 @@ fn a_scope_keeps_its_visual_step_across_two_rebuilds() {
     assert!(steps(&second).contains("\"visual\""), "{}", steps(&second));
 }
 
+fn an_index_too_large_to_search_is_offered_no_model_layer() {
+    let dir = test_support::TestDir::new();
+    let (prepared, _) = indexed(&dir, true);
+    let ws = prepared["workspaceId"].as_str().unwrap();
+    cli(&["index", "visual", "--id", ws, "--scope", "0:0"]);
+    let rebuild = ["index", "rebuild", "--id", ws];
+    let offered = cli(&rebuild);
+    for layer in ["\"embed\"", "\"visual\""] {
+        assert!(steps(&offered).contains(layer), "{}", steps(&offered));
+    }
+    // A finished layer's search names its source: another one may be too large to search.
+    for (action, input) in [("embed", "mode"), ("visual", "image")] {
+        let built = cli(&["index", action, "--id", ws, "--scope", "0:0"]);
+        let search = &built["jobs"][0]["nextSteps"][0]["arguments"];
+        assert!(search[input].is_string(), "{built}");
+        assert_eq!(search["sourceId"], prepared["source"]["sourceId"]);
+    }
+    // SAFETY: this harness runs one test at a time on the main thread.
+    unsafe { std::env::set_var("FIGLENS_TEST_QUERY_RECORDS", "1") };
+    let large = cli(&rebuild);
+    // An embed asked for anyway is refused, and its job does not offer the same embed again.
+    let embed = figlens(&["index", "embed", "--id", ws, "--scope", "0:0"])
+        .output()
+        .unwrap();
+    unsafe { std::env::remove_var("FIGLENS_TEST_QUERY_RECORDS") };
+    let refused: serde_json::Value = serde_json::from_slice(&embed.stdout).unwrap();
+    assert_eq!(
+        refused["jobs"][0]["error"]["code"], "query_work_limit",
+        "{refused}"
+    );
+    // A visual job of it that failed is not offered again either.
+    let visual: String = db(&prepared)
+        .query_row(
+            "SELECT job_id FROM jobs WHERE kind = 'visual' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    rusqlite::Connection::open(prepared["paths"]["database"].as_str().unwrap())
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET state = 'failed' WHERE job_id = ?1",
+            [&visual],
+        )
+        .unwrap();
+    // SAFETY: as above.
+    unsafe { std::env::set_var("FIGLENS_TEST_QUERY_RECORDS", "1") };
+    let visual = json!({"jobs": [cli(&["jobs", "status", &visual])]});
+    unsafe { std::env::remove_var("FIGLENS_TEST_QUERY_RECORDS") };
+    for report in [&large, &refused, &visual] {
+        let steps = report["jobs"][0]["nextSteps"].as_array().unwrap();
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert_eq!(steps[0]["requires"], "node_choice", "{steps:?}");
+    }
+}
+
 fn a_partial_visual_layer_is_not_queued_again() {
     let dir = test_support::TestDir::new();
     let (prepared, fig) = indexed(&dir, false);
@@ -2315,6 +2371,48 @@ fn viewer_get((authority, token): &(String, String), route: &str) -> String {
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     response
+}
+
+#[cfg(target_os = "linux")]
+fn enable_of_a_scope_too_large_to_search_starts_no_embed() {
+    use std::io::{BufRead, Write};
+    let dir = test_support::TestDir::new();
+    let (_, fig) = indexed(&dir, true);
+    let mut viewer = figlens(&["preview", fig.to_str().unwrap(), "--port", "0"])
+        .env("FIGLENS_TEST_QUERY_RECORDS", "1")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = std::io::BufReader::new(viewer.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
+    let url = line.trim().strip_prefix("Preview: http://").unwrap();
+    let (authority, token) = url.trim_end_matches('/').split_once('/').unwrap();
+    let at = (authority.to_owned(), token.to_owned());
+    let body = r#"{"scope":"0:0"}"#;
+    let mut stream = std::net::TcpStream::connect(authority).unwrap();
+    write!(
+        stream,
+        "POST /{token}/enable/1 HTTP/1.1\r\nHost: {authority}\r\nOrigin: http://{authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let begun = Instant::now();
+    let job = loop {
+        let reply = viewer_get(&at, "semantic/1?scope=0:0");
+        let body = reply.split_once("\r\n\r\n").unwrap().1;
+        let state: serde_json::Value = serde_json::from_str(body).unwrap();
+        if state["job"]["running"] == false {
+            break state["job"]["report"].clone();
+        }
+        assert!(begun.elapsed() < Duration::from_secs(30), "{state}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let _ = viewer.kill();
+    let _ = viewer.wait();
+    assert_eq!(job["index"]["searchable"], false, "{job}");
+    assert_ne!(job["kind"], "embed", "{job}");
 }
 
 #[cfg(target_os = "linux")]
@@ -2930,6 +3028,11 @@ fn main() {
         ),
         #[cfg(target_os = "linux")]
         (
+            "enable_of_a_scope_too_large_to_search_starts_no_embed",
+            enable_of_a_scope_too_large_to_search_starts_no_embed,
+        ),
+        #[cfg(target_os = "linux")]
+        (
             "a_save_stops_the_viewers_hung_semantic_query_and_serves_the_new_revision",
             a_save_stops_the_viewers_hung_semantic_query_and_serves_the_new_revision,
         ),
@@ -3015,6 +3118,10 @@ fn main() {
         (
             "a_partial_visual_layer_is_not_queued_again",
             a_partial_visual_layer_is_not_queued_again,
+        ),
+        (
+            "an_index_too_large_to_search_is_offered_no_model_layer",
+            an_index_too_large_to_search_is_offered_no_model_layer,
         ),
         (
             "a_vision_profile_configured_later_names_the_visual_step",
