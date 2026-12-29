@@ -174,6 +174,9 @@ fn linked_document() -> Document {
     let entries = |name, items| obj(name, [("entries", Value::Array(items))]);
     let page = Some((0, 1));
     let nodes = vec![
+        // Records without an id. They come first, so the positions of the others move.
+        node((u32::MAX, u32::MAX), page, "FRAME", []),
+        obj("NodeChange", [("name", text("no id"))]),
         node(
             (0, 0),
             None,
@@ -317,12 +320,10 @@ fn linked_document() -> Document {
         // The last record of this id has no parent, so the page does not list it.
         node((6, 1), page, "FRAME", []),
         node((6, 1), None, "FRAME", []),
-        // A loop, what hangs under it, and records without an id.
+        // A loop, and what hangs under it.
         node((8, 1), Some((8, 2)), "FRAME", []),
         node((8, 2), Some((8, 1)), "FRAME", []),
         node((8, 3), Some((8, 1)), "FRAME", []),
-        node((u32::MAX, u32::MAX), page, "FRAME", []),
-        obj("NodeChange", [("name", text("no id"))]),
     ];
     document(&obj("Message", [("nodeChanges", Value::Array(nodes))]))
 }

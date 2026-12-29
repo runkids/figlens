@@ -258,7 +258,8 @@ pub struct NodeEntry<'a> {
 /// key, and dev statuses and annotation categories are lists in other nodes.
 pub(crate) const FILE_WIDE: [&str; 3] = ["styleType", "handoffStatusMap", "annotationCategories"];
 
-/// Where the nodes and the blobs of a message are.
+/// Where the nodes and the blobs of a message are. A record without an id is not in `nodes`: no
+/// lookup can reach it, and a small crafted file can hold millions of them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NodeIndex<'a> {
     pub nodes: Vec<NodeEntry<'a>>,
@@ -310,14 +311,10 @@ pub(crate) fn node_index<'a>(
                 index.blobs.push(start..bb.index());
                 continue;
             }
-            index.nodes.push(node_entry(
-                schema,
-                field.type_id,
-                bb,
-                depth,
-                limits,
-                budget,
-            )?);
+            let entry = node_entry(schema, field.type_id, bb, depth, limits, budget)?;
+            if entry.guid.is_some() {
+                index.nodes.push(entry);
+            }
         }
         Ok(())
     })?;
@@ -640,9 +637,8 @@ mod tests {
             1, 1, 0xac, 2, 2, 0, 1, b'!', 0, 3, 7, 4, b'k', 0, 5, b'n', 0, 0,
         ]);
         let second = bytes.len();
-        bytes.push(0); // no fields
-        let third = bytes.len();
-        // The guid that Figma writes for "none".
+        // Two records without an id: no fields, and the guid that Figma writes for "none".
+        bytes.push(0);
         bytes.extend([1, 255, 255, 255, 255, 15, 255, 255, 255, 255, 15, 0]);
         let end = bytes.len();
         bytes.push(0);
@@ -663,18 +659,14 @@ mod tests {
         let nodes = node_index(&schema, 0, &bytes, limits).unwrap().nodes;
         assert_eq!(
             nodes,
-            [
-                NodeEntry {
-                    guid: Some((1, 300)),
-                    parent: Some((0, 1)),
-                    position: "!".into(),
-                    node_type: Some("FRAME"),
-                    key: Some("k".into()),
-                    ..entry(first..second)
-                },
-                entry(second..third),
-                entry(third..end),
-            ]
+            [NodeEntry {
+                guid: Some((1, 300)),
+                parent: Some((0, 1)),
+                position: "!".into(),
+                node_type: Some("FRAME"),
+                key: Some("k".into()),
+                ..entry(first..second)
+            }]
         );
 
         // The same limit, the same truncation and the same error as the preflight.
@@ -697,9 +689,13 @@ mod tests {
         same(&[2, 5], Limits { depth: 6, items: 3 });
 
         // A repeated `nodeChanges` replaces the first one, as in the decoder.
-        bytes.splice(end.., [2, 1, 0, 0]);
+        bytes.splice(end.., [2, 1, 1, 0, 5, 0, 0]);
         let nodes = node_index(&schema, 0, &bytes, limits).unwrap().nodes;
-        assert_eq!(nodes, [entry(end + 2..end + 3)]);
+        let only = NodeEntry {
+            guid: Some((0, 5)),
+            ..entry(end + 2..end + 6)
+        };
+        assert_eq!(nodes, [only]);
         let decoded = Value::decode(&schema, 0, &bytes).unwrap();
         assert_eq!(decoded.get("nodeChanges").unwrap().len(), 1);
     }
@@ -731,21 +727,25 @@ mod tests {
             Some((Some((3, 4)), None, None, Some("b".into())))
         );
         // The enum has no value 8.
-        assert_eq!(check(&schema, &[3, 8]), None);
+        assert_eq!(check(&schema, &[1, 1, 2, 3, 8]), None);
 
         // The same names with other types: the preflight accepts them, so the index does too.
         let mut odd = node_schema();
         for field in &mut odd.defs[1].fields {
             match field.name.as_str() {
-                "guid" | "parentIndex" | "type" => field.type_id = TYPE_BYTE,
+                "parentIndex" | "type" => field.type_id = TYPE_BYTE,
                 "key" => field.is_array = true,
                 _ => {}
             }
         }
         assert_eq!(
-            check(&odd, &[1, 200, 2, 200, 3, 200, 4, 1, b'k', 0]),
-            Some((None, None, None, None))
+            check(&odd, &[1, 1, 2, 2, 200, 3, 200, 4, 1, b'k', 0]),
+            Some((Some((1, 2)), None, None, None))
         );
+        // Without a guid of the right type the record has no id.
+        odd.defs[1].fields[0].type_id = TYPE_BYTE;
+        let index = node_index(&odd, 0, &[2, 1, 1, 200, 0, 0], VALUES).unwrap();
+        assert!(index.nodes.is_empty());
         // A node that is a struct: its fields are checked against the budget before they are read.
         let mut odd = node_schema();
         odd.defs[1].kind = DefKind::Struct;
@@ -792,8 +792,10 @@ mod tests {
             DefKind::Struct,
             vec![field("bytes", TYPE_BYTE, true)],
         ));
-        // Two blobs, [8, 9] and [], and two nodes: one without fields and one with a style type.
-        let bytes = [1, 2, 2, 8, 9, 0, 2, 2, 0, 5, b's', 0, 0, 0];
+        // Two blobs, [8, 9] and [], and two nodes: one with only a guid and one with a style type.
+        let bytes = [
+            1, 2, 2, 8, 9, 0, 2, 2, 1, 0, 5, 0, 1, 0, 6, 5, b's', 0, 0, 0,
+        ];
         let index = node_index(&schema, 0, &bytes, VALUES).unwrap();
         assert_eq!(index.blobs, [2..5, 5..6]);
         // Blobs keep the limits and the errors of the preflight too.

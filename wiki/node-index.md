@@ -4,7 +4,7 @@ Load this when changing `Document::node_index` or building a scoped decode on it
 
 ## What it is
 
-`Document::node_index` walks the message under the preflight's budgets and accepts the same input. It keeps the byte range, guid, parent, position, type and key of each node, and the byte range of each blob. The CLI `nodes` command uses it, with every option. The other commands and MCP decode the whole message.
+`Document::node_index` walks the message under the preflight's budgets and accepts the same input. It keeps the byte range, guid, parent, position, type and key of each node, and the byte range of each blob. A record without an id is left out: nothing can look it up, and a crafted 17 KB file with 16.7 million of them took 1,846 MiB instead of 59 when each had an entry. The CLI `nodes` command uses it, with every option. The other commands and MCP decode the whole message.
 
 ## Lazy tree
 

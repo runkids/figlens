@@ -75,6 +75,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             let Some(Value::Array(decoded)) = message.get("nodeChanges") else {
                 return Err("no nodeChanges".into());
             };
+            // The index leaves out records without an id.
+            let named = |node: &&Value| node.get("guid").and_then(guid_key).is_some();
+            let decoded: Vec<_> = decoded.iter().filter(named).collect();
             let id = |guid: Option<(u32, u32)>| guid.map(|(s, l)| format!("{s}:{l}"));
             let same = index.len() == decoded.len()
                 && index.iter().zip(decoded).all(|(entry, node)| {

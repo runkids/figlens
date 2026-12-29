@@ -584,8 +584,8 @@ mod tests {
         for entry in &index {
             decode_entry(&document, entry);
         }
-        // Each record starts where the one before it ends, so no byte of the list is left out.
-        assert!(index.windows(2).all(|w| w[0].bytes.end == w[1].bytes.start));
+        // The records are in order. A gap is a record without an id, which the index leaves out.
+        assert!(index.windows(2).all(|w| w[0].bytes.end <= w[1].bytes.start));
         println!("{} ranges", index.len());
     }
 
