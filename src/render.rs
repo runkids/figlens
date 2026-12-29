@@ -896,6 +896,8 @@ struct Drawn {
     /// The same drawing in order, as pieces with the blend mode of each blended layer that no
     /// node isolates; `None` without such a layer.
     parts: Option<Vec<(Option<String>, String)>>,
+    /// A container in here passed `MAX_PIECES`, so its blended layers are in one plain piece.
+    whole: bool,
 }
 
 impl Drawn {
@@ -910,6 +912,7 @@ impl Drawn {
     }
 
     fn push(&mut self, other: Drawn) {
+        self.whole |= other.whole;
         let Some(pieces) = other.parts else {
             return self.add(&other.svg);
         };
@@ -929,12 +932,15 @@ impl Drawn {
     }
 
     /// The drawing in a group with `attrs`, which isolate it: a blended layer gets a group of its
-    /// own that carries its blend mode too, so it blends with what is behind the group.
+    /// own that carries its blend mode too, so it blends with what is behind the group. Layers that
+    /// are no longer apart only blend with what shares their group, so then all of it stays in one.
     // shortcut: Figma applies a mask once to the blended result, here each piece is masked or clipped, so where pieces overlap under a partly transparent mask, or at the antialiased edge of a mask or rounded clip, what is below shows through; draw the group over a copy of its backdrop when a design needs it.
     fn within(self, attrs: &str) -> Drawn {
-        let Some(mut parts) = self.parts else {
-            let svg = format!("<g {attrs}>{}</g>", self.svg);
-            return Drawn { svg, parts: None };
+        let Some(mut parts) = self.parts.filter(|_| !self.whole) else {
+            return Drawn {
+                svg: format!("<g {attrs}>{}</g>", self.svg),
+                ..Drawn::default()
+            };
         };
         for (blend, svg) in &mut parts {
             let style = blend.as_deref().map(blend_style).unwrap_or_default();
@@ -943,6 +949,7 @@ impl Drawn {
         Drawn {
             svg: parts.iter().map(|(_, svg)| svg.as_str()).collect(),
             parts: Some(parts),
+            whole: false,
         }
     }
 }
@@ -952,7 +959,6 @@ fn blend_style(mode: &str) -> String {
 }
 
 /// Writes SVG for render-built nodes.
-#[derive(Clone)]
 pub struct Svg<'t, 'a> {
     tree: &'t Tree<'a>,
     images: &'t dyn Fn(&str) -> Option<Vec<u8>>,
@@ -978,8 +984,6 @@ pub struct Svg<'t, 'a> {
     cuts: usize,
     /// Pieces shared apart so far, against `MAX_PIECES`.
     pieces: usize,
-    /// Leave every mask and clip one group, set when the export passed `MAX_PIECES`.
-    unsplit: bool,
     /// Set while drawing what is never seen itself: mask content, which only lends its alpha or
     /// luminance, or a zero-opacity subtree. A blur there is not drawn: it would not show, would
     /// use up the budget, and masks are referenced outside `<use>`, beyond blur-free copies.
@@ -1018,7 +1022,6 @@ impl<'t, 'a> Svg<'t, 'a> {
             holes: Vec::new(),
             cuts: 0,
             pieces: 0,
-            unsplit: false,
             blurred: 0,
             scale: 1.0,
             area: [0.0; 4],
@@ -1204,15 +1207,7 @@ impl<'t, 'a> Svg<'t, 'a> {
         if has_background_blur(n) {
             self.behind = Some(Vec::new());
         }
-        let start = self.behind.is_some().then(|| self.clone());
-        let mut body = self.node(n).svg;
-        // Splitting only up to the limit would part a layer from what it blends with inside the
-        // same mask or clip, so no mask or clip in the export is split.
-        if let Some(start) = start.filter(|_| self.pieces > MAX_PIECES) {
-            self = start;
-            self.unsplit = true;
-            body = self.node(n).svg;
-        }
+        let body = self.node(n).svg;
         let backdrop = match self.erase(0, None) {
             Some(m) => format!("<g mask=\"url(#{m})\">{}</g>", self.backdrop),
             None => std::mem::take(&mut self.backdrop),
@@ -1322,9 +1317,9 @@ impl<'t, 'a> Svg<'t, 'a> {
                     let mut parts = child.parts.take().unwrap_or_default();
                     if parts.len() > 1 {
                         self.pieces = self.pieces.saturating_add(parts.len());
-                        // The export is drawn again: only keep this pass small.
                         if self.pieces > MAX_PIECES {
-                            parts.clear();
+                            parts = vec![(None, std::mem::take(&mut child.svg))];
+                            child.whole = true;
                         }
                     }
                     let whole = parts.is_empty();
@@ -1351,9 +1346,6 @@ impl<'t, 'a> Svg<'t, 'a> {
                         level.0 += &plain;
                         level.1 = level.1.saturating_add(len);
                     }
-                }
-                if self.unsplit && child.parts.is_some() {
-                    child.parts = Some(vec![(None, child.svg.clone())]);
                 }
                 match masked.as_mut() {
                     Some((_, held)) => held.push(child),
@@ -1403,7 +1395,7 @@ impl<'t, 'a> Svg<'t, 'a> {
         }
         let mut out = Drawn {
             svg: inner,
-            parts: None,
+            ..Drawn::default()
         };
         out.push(kids);
         out.add(&self.strokes(n));
@@ -1439,6 +1431,7 @@ impl<'t, 'a> Svg<'t, 'a> {
             let _ = write!(attrs, " filter=\"url(#{f})\"");
         }
         out.svg = format!("<g{attrs}>{}</g>\n", out.svg);
+        out.whole &= !isolates;
         out.parts = match lifted {
             Some(_) => Some(vec![(lifted, out.svg.clone())]),
             None if isolates => None,
@@ -2241,9 +2234,9 @@ const MAX_TILES: f64 = 2.0;
 const MAX_CUTS: usize = 4096;
 
 /// Most pieces an export with a background blur shares apart, counted again at each container
-/// they leave: every backdrop and cut repeats them, and resvg stops at a million nodes. Past it
-/// the export is drawn again with each mask and clip as one group, which isolates its blended
-/// layers.
+/// they leave: every backdrop and cut repeats them, and resvg stops at a million nodes. Past it a
+/// container is shared whole: a mask or clip further out isolates its blended layers, and a later
+/// blur that cuts it drops their blend.
 // shortcut: below this, many blurs over blended layers still reach resvg's limit, a third earlier than as one group (377 layers in a clip under 8 blurs, not 569); count pieces per blur when a design needs it.
 const MAX_PIECES: usize = 512;
 

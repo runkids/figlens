@@ -1632,20 +1632,14 @@ fn past_the_piece_limit_a_blended_layer_still_blends_inside_its_mask_or_clip() {
     for (n, color) in [(MAX_PIECES, [0; 3]), (MAX_PIECES + 1, [0, 255, 0])] {
         assert_eq!(draw(vec![blur.clone(), mask(), many(n)]), color, "{n}");
     }
-    // Past it a group that isolates its layers still does, and a layer a blur cuts still blends.
-    let green = || multiply([0.0, 1.0, 0.0]);
-    let mut normal = group(vec![green()], false);
+    // A Normal group past it still isolates its layers, and one inside a clip leaves the clip's
+    // own layers apart.
+    let mut normal = group(vec![many(MAX_PIECES + 1)], false);
     normal["blendMode"] = json!("NORMAL");
-    let mut hidden = group(vec![many(MAX_PIECES + 1)], false);
-    hidden["opacity"] = json!(0.0);
-    assert_eq!(
-        draw(vec![blur.clone(), hidden.clone(), normal]),
-        [0, 255, 0]
-    );
-    let mut corner = blur.clone();
-    corner["_r"]["size"] = json!({"x": 2, "y": 2});
-    corner["_r"]["fb"] = json!({"x": 0, "y": 0, "width": 2, "height": 2});
-    assert_eq!(draw(vec![green(), corner, hidden]), [0; 3]);
+    assert_eq!(draw(vec![blur.clone(), normal.clone()]), [0, 255, 0]);
+    normal["opacity"] = json!(0.0);
+    let clipped = group(vec![normal, multiply([0.0, 1.0, 0.0])], true);
+    assert_eq!(draw(vec![blur.clone(), clipped]), [0; 3]);
     // The limit is the export's, so an earlier group can use it up.
     let after = vec![blur.clone(), many(MAX_PIECES), group(inside(2), true)];
     assert_eq!(draw(after), [0; 3]);
