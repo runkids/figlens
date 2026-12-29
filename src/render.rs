@@ -952,6 +952,7 @@ fn blend_style(mode: &str) -> String {
 }
 
 /// Writes SVG for render-built nodes.
+#[derive(Clone)]
 pub struct Svg<'t, 'a> {
     tree: &'t Tree<'a>,
     images: &'t dyn Fn(&str) -> Option<Vec<u8>>,
@@ -977,6 +978,8 @@ pub struct Svg<'t, 'a> {
     cuts: usize,
     /// Pieces shared apart so far, against `MAX_PIECES`.
     pieces: usize,
+    /// Leave every mask and clip one group, set when the export passed `MAX_PIECES`.
+    unsplit: bool,
     /// Set while drawing what is never seen itself: mask content, which only lends its alpha or
     /// luminance, or a zero-opacity subtree. A blur there is not drawn: it would not show, would
     /// use up the budget, and masks are referenced outside `<use>`, beyond blur-free copies.
@@ -1015,6 +1018,7 @@ impl<'t, 'a> Svg<'t, 'a> {
             holes: Vec::new(),
             cuts: 0,
             pieces: 0,
+            unsplit: false,
             blurred: 0,
             scale: 1.0,
             area: [0.0; 4],
@@ -1200,7 +1204,15 @@ impl<'t, 'a> Svg<'t, 'a> {
         if has_background_blur(n) {
             self.behind = Some(Vec::new());
         }
-        let body = self.node(n).svg;
+        let start = self.behind.is_some().then(|| self.clone());
+        let mut body = self.node(n).svg;
+        // Splitting only up to the limit would part a layer from what it blends with inside the
+        // same mask or clip, so no mask or clip in the export is split.
+        if let Some(start) = start.filter(|_| self.pieces > MAX_PIECES) {
+            self = start;
+            self.unsplit = true;
+            body = self.node(n).svg;
+        }
         let backdrop = match self.erase(0, None) {
             Some(m) => format!("<g mask=\"url(#{m})\">{}</g>", self.backdrop),
             None => std::mem::take(&mut self.backdrop),
@@ -1310,6 +1322,7 @@ impl<'t, 'a> Svg<'t, 'a> {
                     let mut parts = child.parts.take().unwrap_or_default();
                     if parts.len() > 1 {
                         self.pieces = self.pieces.saturating_add(parts.len());
+                        // The export is drawn again: only keep this pass small.
                         if self.pieces > MAX_PIECES {
                             parts.clear();
                         }
@@ -1338,6 +1351,9 @@ impl<'t, 'a> Svg<'t, 'a> {
                         level.0 += &plain;
                         level.1 = level.1.saturating_add(len);
                     }
+                }
+                if self.unsplit && child.parts.is_some() {
+                    child.parts = Some(vec![(None, child.svg.clone())]);
                 }
                 match masked.as_mut() {
                     Some((_, held)) => held.push(child),
@@ -2225,17 +2241,19 @@ const MAX_TILES: f64 = 2.0;
 const MAX_CUTS: usize = 4096;
 
 /// Most pieces an export with a background blur shares apart, counted again at each container
-/// they leave: every backdrop and cut repeats them, and resvg stops at a million nodes. Past it a
-/// container is shared whole, so a mask or clip further out isolates its blended layers.
+/// they leave: every backdrop and cut repeats them, and resvg stops at a million nodes. Past it
+/// the export is drawn again with each mask and clip as one group, which isolates its blended
+/// layers.
+// shortcut: below this, many blurs over blended layers still reach resvg's limit, a third earlier than as one group (377 layers in a clip under 8 blurs, not 569); count pieces per blur when a design needs it.
 const MAX_PIECES: usize = 512;
 
-/// `body` with each `<use>` reference whose id `map` has replaced by its value, in one pass.
 /// The id `body` refers to when it is one shared reference and nothing else.
 fn lone_ref(body: &str) -> Option<&str> {
     let id = body.strip_prefix("<use href=\"#")?.strip_suffix("\"/>")?;
     (!id.contains('"')).then_some(id)
 }
 
+/// `body` with each `<use>` reference whose id `map` has replaced by its value, in one pass.
 fn swap_refs(body: &str, map: &std::collections::HashMap<String, String>) -> String {
     let mut parts = body.split("<use href=\"#");
     let mut out = parts.next().unwrap_or_default().to_string();

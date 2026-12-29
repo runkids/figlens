@@ -1474,7 +1474,26 @@ fn a_blended_layer_in_a_mask_or_a_clip_blends_with_what_is_behind() {
     // A mode drawn as Normal still keeps the layers in its container to itself.
     let dodge = json!({"blendMode": "LINEAR_DODGE"});
     let masked = vec![mask("ALPHA"), multiply()];
-    assert_eq!(draw(vec![group(dodge, masked)]).1, [0, 255, 0, 255]);
+    for children in [masked, vec![multiply()]] {
+        assert_eq!(
+            draw(vec![group(dodge.clone(), children)]).1,
+            [0, 255, 0, 255]
+        );
+    }
+    // Only the first mask in such a frame has nothing to blend with: a later one is over blue,
+    // whether or not another mask follows.
+    let mut later = group(
+        clip(),
+        vec![mask("ALPHA"), solid(), half.clone(), multiply()],
+    );
+    later["blendMode"] = json!("NORMAL");
+    let mut followed = later.clone();
+    let children = followed["children"].as_array_mut().unwrap();
+    children.push(mask("ALPHA"));
+    for frame in [later, followed] {
+        let [r, g, b, a] = draw(vec![frame]).1;
+        assert!([r, g, a] == [0, 0, 255] && (127..=128).contains(&b));
+    }
     // A clip or mask in a frame that isolates and has drawn nothing yet stays one group; with
     // a fill, the layer in it blends with that.
     for isolating in [json!({"blendMode": "NORMAL"}), json!({"opacity": 0.99})] {
@@ -1556,4 +1575,78 @@ fn many_blended_layers_in_nested_clips_still_render_beside_background_blurs() {
     let images = |_: &str| None;
     let svg = Svg::new(&tree, &images).document(&frame(children), [0.0, 0.0, 10.0, 10.0], 1.0);
     assert!(pixmap(&svg).is_ok());
+}
+
+#[test]
+fn past_the_piece_limit_a_blended_layer_still_blends_inside_its_mask_or_clip() {
+    use serde_json::json;
+    let tree = Tree {
+        nodes: Default::default(),
+        children: Default::default(),
+        blobs: Vec::new(),
+    };
+    let node = |color: [f64; 3], extra: Json| {
+        let mut n = json!({"id": "1:2", "type": "RECTANGLE", "blendMode": "PASS_THROUGH", "_r": {
+            "m": [1, 0, 0, 1, 0, 0], "size": {"x": 10, "y": 10},
+            "fb": {"x": 0, "y": 0, "width": 10, "height": 10},
+            "fillPaints": [{"type": "SOLID", "color": {"r": color[0], "g": color[1], "b": color[2], "a": 1}}],
+        }});
+        for (k, v) in extra.as_object().unwrap() {
+            n[k] = v.clone();
+        }
+        n
+    };
+    let group = |children: Vec<Json>, clips: bool| {
+        json!({"id": "1:3", "type": "FRAME", "blendMode": "PASS_THROUGH", "clipsContent": clips,
+            "_r": {"m": [1, 0, 0, 1, 0, 0], "size": {"x": 10, "y": 10}}, "children": children})
+    };
+    let multiply = |color| node(color, json!({"blendMode": "MULTIPLY"}));
+    let many = |n| group(vec![multiply([0.0, 1.0, 0.0]); n], false);
+    let mut blur = node([0.0; 3], json!({}));
+    blur["_r"]["fillPaints"] = json!([]);
+    blur["_r"]["effects"] = json!([{"type": "BACKGROUND_BLUR", "radius": 4}]);
+    let draw = |children: Vec<Json>| {
+        let mut frame = node([1.0, 0.0, 0.0], json!({"type": "FRAME"}));
+        frame["children"] = json!(children);
+        let images = |_: &str| None;
+        let svg = Svg::new(&tree, &images).document(&frame, [0.0, 0.0, 10.0, 10.0], 1.0);
+        let p = pixmap(&svg).unwrap().pixel(5, 5).unwrap();
+        [p.red(), p.green(), p.blue()]
+    };
+    // Green over white over blue, all inside one mask or clip: black.
+    let inside = |n| {
+        vec![
+            node([0.0, 0.0, 1.0], json!({})),
+            multiply([1.0; 3]),
+            many(n),
+        ]
+    };
+    let mask = || node([1.0; 3], json!({"isMask": true}));
+    for n in [MAX_PIECES, MAX_PIECES + 1] {
+        let masked = [vec![blur.clone(), mask()], inside(n)].concat();
+        assert_eq!(draw(masked), [0; 3], "mask, {n}");
+        let clipped = vec![blur.clone(), group(inside(n), true)];
+        assert_eq!(draw(clipped), [0; 3], "clip, {n}");
+    }
+    // At the limit a masked layer blends with what is behind the mask, past it as before the split.
+    for (n, color) in [(MAX_PIECES, [0; 3]), (MAX_PIECES + 1, [0, 255, 0])] {
+        assert_eq!(draw(vec![blur.clone(), mask(), many(n)]), color, "{n}");
+    }
+    // Past it a group that isolates its layers still does, and a layer a blur cuts still blends.
+    let green = || multiply([0.0, 1.0, 0.0]);
+    let mut normal = group(vec![green()], false);
+    normal["blendMode"] = json!("NORMAL");
+    let mut hidden = group(vec![many(MAX_PIECES + 1)], false);
+    hidden["opacity"] = json!(0.0);
+    assert_eq!(
+        draw(vec![blur.clone(), hidden.clone(), normal]),
+        [0, 255, 0]
+    );
+    let mut corner = blur.clone();
+    corner["_r"]["size"] = json!({"x": 2, "y": 2});
+    corner["_r"]["fb"] = json!({"x": 0, "y": 0, "width": 2, "height": 2});
+    assert_eq!(draw(vec![green(), corner, hidden]), [0; 3]);
+    // The limit is the export's, so an earlier group can use it up.
+    let after = vec![blur.clone(), many(MAX_PIECES), group(inside(2), true)];
+    assert_eq!(draw(after), [0; 3]);
 }
