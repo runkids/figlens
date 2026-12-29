@@ -910,9 +910,9 @@ mod tests {
             }
             let node = obj(fields);
             let tree = Tree {
-                nodes: HashMap::from([("1:1".into(), &node)]),
+                nodes: HashMap::from([("1:1".into(), &node)]).into(),
                 children: HashMap::new(),
-                blobs: Vec::new(),
+                blobs: Vec::new().into(),
             };
             let path = dir.join("bundle.zip");
             let warnings = write(
@@ -1116,12 +1116,12 @@ mod tests {
         ]);
         nodes.extend(members.iter().map(|id| (id.clone(), &component)));
         let tree = Tree {
-            nodes,
+            nodes: nodes.into(),
             children: HashMap::from([
                 ("0:1".into(), vec!["0:2".into(), "0:3".into()]),
                 ("0:40".into(), members),
             ]),
-            blobs: vec![],
+            blobs: vec![].into(),
         };
         let dir = crate::test_support::TestDir::new();
         let path = dir.join("states.zip");

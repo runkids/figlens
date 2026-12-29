@@ -109,9 +109,10 @@ fn definitions_preserve_missing_empty_and_malformed_metadata() {
             .iter()
             .enumerate()
             .map(|(i, v)| (format!("1:{i}"), v))
-            .collect(),
+            .collect::<HashMap<_, _>>()
+            .into(),
         children: HashMap::new(),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     for (input, state) in [
         (json!({}), None),
@@ -135,9 +136,9 @@ fn definitions_preserve_missing_empty_and_malformed_metadata() {
 #[test]
 fn definitions_preserve_typed_defaults_and_explicit_unknowns() {
     let tree = Tree {
-        nodes: HashMap::new(),
+        nodes: HashMap::new().into(),
         children: HashMap::new(),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let k = object(json!({"componentPropDefs":[
         {"id":{"sessionID":1,"localID":1},"name":"Show","type":"BOOL","varValue":{"value":{"boolValue":false}}},
@@ -197,9 +198,10 @@ fn definitions_resolve_parent_and_referenced_metadata() {
             .iter()
             .enumerate()
             .map(|(i, v)| (format!("1:{i}"), v))
-            .collect(),
+            .collect::<HashMap<_, _>>()
+            .into(),
         children: HashMap::new(),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let component = nodes(&tree, "1:1");
     assert_eq!(
@@ -246,9 +248,10 @@ fn expanded_layout_uses_effective_override_and_swap_values() {
             .iter()
             .enumerate()
             .map(|(i, v)| (format!("1:{i}"), v))
-            .collect(),
+            .collect::<HashMap<_, _>>()
+            .into(),
         children: HashMap::from([("1:1".into(), vec!["1:2".into()])]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let doc = nodes(&tree, "1:0");
     let child = &doc["document"]["children"][0];
@@ -283,9 +286,10 @@ fn swapped_layout_does_not_inherit_target_placement() {
             .iter()
             .enumerate()
             .map(|(i, v)| (format!("1:{i}"), v))
-            .collect(),
+            .collect::<HashMap<_, _>>()
+            .into(),
         children: HashMap::from([("1:1".into(), vec!["1:2".into()])]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let doc = nodes(&tree, "1:0");
     let child = &doc["document"]["children"][0];
@@ -333,9 +337,10 @@ fn swapped_constraints_preserve_placement_and_absence() {
                 .iter()
                 .enumerate()
                 .map(|(i, v)| (format!("3:{i}"), v))
-                .collect(),
+                .collect::<HashMap<_, _>>()
+                .into(),
             children: HashMap::from([("3:1".into(), vec!["3:2".into()])]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         let doc = nodes(&tree, "3:0");
         let child = &doc["document"]["children"][0];
@@ -385,9 +390,9 @@ fn render_diagnostics_include_drawn_strokes_and_masks() {
         }
         let node = kiwi(&raw, "");
         let tree = Tree {
-            nodes: HashMap::from([("1:1".into(), &node)]),
+            nodes: HashMap::from([("1:1".into(), &node)]).into(),
             children: HashMap::new(),
-            blobs: vec![&blob],
+            blobs: vec![&blob].into(),
         };
         let doc = render_nodes(&tree, "1:1");
         let n = &doc["document"];
@@ -418,9 +423,10 @@ fn render_diagnostics_include_drawn_strokes_and_masks() {
                 .iter()
                 .enumerate()
                 .map(|(i, v)| (format!("2:{i}"), v))
-                .collect(),
+                .collect::<HashMap<_, _>>()
+                .into(),
             children: HashMap::from([("2:0".into(), vec!["2:1".into(), "2:2".into()])]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         let doc = render_nodes(&tree, "2:0");
         let mask = &doc["document"]["children"][0];
@@ -469,9 +475,10 @@ fn grid_frames_emit_counts_gaps_and_ordered_tracks_but_children_no_cell() {
             .iter()
             .enumerate()
             .map(|(i, v)| (format!("1:{i}"), v))
-            .collect(),
+            .collect::<HashMap<_, _>>()
+            .into(),
         children: HashMap::from([("1:0".into(), vec!["1:1".into()])]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let doc = nodes(&tree, "1:0");
     let grid = &doc["document"];
@@ -536,12 +543,13 @@ fn grids_inside_instances_keep_their_tracks_and_absolute_children_have_no_cell()
             .iter()
             .enumerate()
             .map(|(i, v)| (format!("2:{i}"), v))
-            .collect(),
+            .collect::<HashMap<_, _>>()
+            .into(),
         children: HashMap::from([
             ("2:1".into(), vec!["2:2".into()]),
             ("2:2".into(), vec!["2:3".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let doc = nodes(&tree, "2:0");
     let grid = &doc["document"]["children"][0];
@@ -583,9 +591,10 @@ fn swapped_grid_children_keep_their_own_span_and_alignment() {
             .iter()
             .enumerate()
             .map(|(i, v)| (format!("3:{i}"), v))
-            .collect(),
+            .collect::<HashMap<_, _>>()
+            .into(),
         children: HashMap::from([("3:1".into(), vec!["3:2".into()])]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let doc = nodes(&tree, "3:0");
     let child = &doc["document"]["children"][0];
@@ -612,9 +621,9 @@ fn grid_track_sizes_join_by_id_once_and_keep_the_first_duplicate() {
         "gridRows":{"entries":rows},"gridRowsSizing":{"entries":sizing}});
     let value = kiwi(&raw, "");
     let tree = Tree {
-        nodes: HashMap::from([("1:0".to_owned(), &value)]),
+        nodes: HashMap::from([("1:0".to_owned(), &value)]).into(),
         children: HashMap::new(),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let doc = nodes(&tree, "1:0");
     let rows = doc["document"]["_figlens"]["gridTracks"]["rows"]

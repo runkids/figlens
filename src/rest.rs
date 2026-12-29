@@ -190,7 +190,7 @@ fn build(
     let mut styles: HashMap<String, Vec<String>> = HashMap::new();
     let mut dev_status = HashMap::new();
     let mut categories = HashMap::new();
-    for (id, node) in &tree.nodes {
+    for (id, node) in tree.nodes.decode_all() {
         if let (Some(_), Some(key)) = (node.get("styleType"), node.get("key")) {
             styles
                 .entry(key.as_string().to_owned())
@@ -1808,9 +1808,9 @@ mod tests {
                 ("fillPaints", paint()),
             ]);
             let tree = Tree {
-                nodes: HashMap::from([("1:1".into(), &parent), ("1:2".into(), &child)]),
+                nodes: HashMap::from([("1:1".into(), &parent), ("1:2".into(), &child)]).into(),
                 children: HashMap::from([("1:1".into(), vec!["1:2".into()])]),
-                blobs: Vec::new(),
+                blobs: Vec::new().into(),
             };
             let doc = nodes(&tree, "1:1");
             let diagnostics = &doc["document"]["children"][0]["_figlens"]["renderDiagnostics"];
@@ -1892,9 +1892,10 @@ mod tests {
                 ("1:2".into(), &rect),
                 ("1:3".into(), &text),
                 ("9:9".into(), &style),
-            ]),
+            ])
+            .into(),
             children: HashMap::from([("1:1".into(), vec!["1:2".into(), "1:3".into()])]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         let doc = nodes(&tree, "inst");
         let children = &doc["document"]["children"];
@@ -1933,9 +1934,9 @@ mod tests {
             ),
         ]);
         let tree = Tree {
-            nodes: HashMap::from([("1:1".into(), &frame), ("2:1".into(), &style)]),
+            nodes: HashMap::from([("1:1".into(), &frame), ("2:1".into(), &style)]).into(),
             children: HashMap::new(),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         assert_eq!(
             nodes(&tree, "1:1")["styles"]["2:1"],
@@ -1971,9 +1972,9 @@ mod tests {
                 let mut stored = HashMap::from([("1:1".into(), &frame)]);
                 stored.extend(copies.iter().map(|(id, style)| (id.clone(), style)));
                 let tree = Tree {
-                    nodes: stored,
+                    nodes: stored.into(),
                     children: HashMap::new(),
-                    blobs: Vec::new(),
+                    blobs: Vec::new().into(),
                 };
                 nodes(&tree, "1:1")["document"]["styles"]["effect"].to_string()
             });
@@ -2120,9 +2121,10 @@ mod tests {
                 ("1:2".into(), &layer),
                 ("2:1".into(), &unmarked),
                 ("2:2".into(), &marked),
-            ]),
+            ])
+            .into(),
             children: HashMap::from([("1:1".into(), vec!["1:2".into()])]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         let rest = |format: &str, kind: &str, value: f64| {
             json!({ "suffix": "@2x", "format": format,

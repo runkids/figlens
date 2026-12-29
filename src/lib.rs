@@ -21,6 +21,7 @@ pub mod export;
 pub mod fonts;
 pub mod freshness;
 pub mod images;
+mod nodes;
 pub mod output;
 mod parse;
 pub mod preview;
@@ -39,6 +40,7 @@ pub mod workspace;
 #[cfg(test)]
 mod test_support;
 
+pub use nodes::{Blobs, Nodes};
 pub use parse::NodeEntry;
 
 const MAGIC: &[u8; 8] = b"fig-kiwi";
@@ -343,10 +345,10 @@ pub fn guid_key(guid: &Value) -> Option<String> {
 
 /// Node changes indexed by id, with children ordered as Figma orders them.
 pub struct Tree<'a> {
-    pub nodes: HashMap<String, &'a Value<'a>>,
+    pub nodes: Nodes<'a>,
     pub children: HashMap<String, Vec<String>>,
     /// The message's byte blobs (path commands of geometry and glyphs), by index.
-    pub blobs: Vec<&'a Value<'a>>,
+    pub blobs: Blobs<'a>,
 }
 
 impl<'a> Tree<'a> {
@@ -370,7 +372,7 @@ impl<'a> Tree<'a> {
             Some(Value::Array(blobs)) => blobs.iter().collect(),
             _ => Vec::new(),
         };
-        let mut nodes = HashMap::new();
+        let mut nodes = Nodes::default();
         // One parent per id, from the same record `nodes` keeps (the last one with that guid):
         // `children` and the loop check below must agree on it.
         let mut parents: HashMap<String, (String, String)> = HashMap::new();
@@ -422,7 +424,7 @@ impl<'a> Tree<'a> {
         };
         // Real files have no loops: skip the filtering then.
         let keep = |id: &String| dropped.is_empty() || !dropped.contains(id);
-        nodes.retain(|id, _| keep(id));
+        nodes.retain(keep);
         let mut children: HashMap<String, Vec<(String, String)>> = HashMap::new();
         for (id, (parent, position)) in parents {
             if keep(&id) {
@@ -439,7 +441,7 @@ impl<'a> Tree<'a> {
         Tree {
             nodes,
             children,
-            blobs,
+            blobs: blobs.into(),
         }
     }
 }
@@ -622,9 +624,9 @@ mod tests {
             let object = |value| Value::Object("Blob", Fields::from([("bytes", value)]));
             let blob = object(compact.clone());
             let tree = Tree {
-                nodes: HashMap::new(),
+                nodes: HashMap::new().into(),
                 children: HashMap::new(),
-                blobs: vec![&blob],
+                blobs: vec![&blob].into(),
             };
             assert_eq!(tree.blob(0), Some(bytes));
             assert_eq!(tree.blob(1), None);

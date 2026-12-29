@@ -740,7 +740,7 @@ mod tests {
         let tree = Tree {
             nodes: Default::default(),
             children: Default::default(),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         let image = |key: &str| json!({"type": "IMAGE", "image": {"hash": key}});
         let node = json!({"id": "1:1", "children": [
@@ -859,12 +859,13 @@ mod tests {
                 ("1:1".into(), &frame),
                 ("1:2".into(), &tiled),
                 ("1:3".into(), &plain),
-            ]),
+            ])
+            .into(),
             children: std::collections::HashMap::from([(
                 "1:1".into(),
                 vec!["1:2".into(), "1:3".into()],
             )]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         // No image hash, so nothing is read from the file.
         let warnings = |id: &str| {
@@ -922,9 +923,9 @@ mod tests {
         let mut nodes = std::collections::HashMap::from([("1:1".to_owned(), &frame)]);
         nodes.extend(ids.iter().map(|id| (id.clone(), &glass)));
         let tree = crate::Tree {
-            nodes,
+            nodes: nodes.into(),
             children: std::collections::HashMap::from([("1:1".into(), ids)]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         let fig = Path::new("unread.fig");
         let (_, report) = export(

@@ -41,12 +41,13 @@ fn auto_layout_children_do_not_apply_constraints_again() {
                 ("main".into(), &main),
                 ("group".into(), &group),
                 ("vector".into(), &vector),
-            ]),
+            ])
+            .into(),
             children: HashMap::from([
                 ("main".into(), vec!["group".into()]),
                 ("group".into(), vec!["vector".into()]),
             ]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         let mut ex = Expander {
             bounds: None,
@@ -113,9 +114,10 @@ fn swapped_names_use_the_component_set_unless_explicitly_overridden() {
             ("child".into(), &child),
             ("component".into(), &component),
             ("1:1".into(), &set),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([("main".into(), vec!["child".into()])]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     for name in [None, Some("explicit name".to_owned())] {
         let mut ex = Expander {
@@ -180,9 +182,10 @@ fn a_component_containing_itself_stops_at_the_repeat() {
             ("inst".into(), &inst),
             ("1:1".into(), &main),
             ("2:2".into(), &inner),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([("1:1".into(), vec!["2:2".into()]), ("inst".into(), vec![])]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let ex = expand_instances(&tree, "inst");
     assert_eq!((ex.nodes.len(), ex.children.get("Iinst;2:2")), (1, None));
@@ -207,11 +210,15 @@ fn component_chain(mains: usize) -> Vec<(String, Value<'static>)> {
 fn chain_tree<'a>(nodes: &'a [(String, Value<'a>)]) -> Tree<'a> {
     let mains = nodes.len() / 2;
     Tree {
-        nodes: nodes.iter().map(|(id, n)| (id.clone(), n)).collect(),
+        nodes: nodes
+            .iter()
+            .map(|(id, n)| (id.clone(), n))
+            .collect::<HashMap<_, _>>()
+            .into(),
         children: (0..mains - 1)
             .map(|k| (format!("1:{k}"), vec![format!("2:{k}")]))
             .collect(),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     }
 }
 
@@ -252,9 +259,10 @@ fn a_reply_budget_counts_only_the_selected_sublayer() {
             ("1:1".into(), &main),
             ("1:4".into(), &small),
             ("1:5".into(), &large),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([("1:1".into(), vec!["1:4".into(), "1:5".into()])]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let within = |id, bytes| crate::rest::resolve_nodes_within(&tree, id, bytes);
     for id in ["Iinst;1:4", "inst"] {
@@ -292,9 +300,13 @@ fn a_bounded_expansion_stops_exponential_fan_out_but_keeps_fitting_scopes() {
         children.insert(format!("{d}:0"), kids);
     }
     let mut tree = Tree {
-        nodes: owned.iter().map(|(id, v)| (id.clone(), v)).collect(),
+        nodes: owned
+            .iter()
+            .map(|(id, v)| (id.clone(), v))
+            .collect::<HashMap<_, _>>()
+            .into(),
         children,
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     assert!(expand_instances_within(&tree, "inst", 1 << 20).is_none());
     let error = crate::rest::resolve_nodes_within(&tree, "inst", 1 << 20).unwrap_err();
@@ -389,13 +401,13 @@ fn a_bounded_expansion_charges_text_property_copies_before_binding_them() {
         ("1:1".into(), &main),
     ]);
     let tree = Tree {
-        nodes,
+        nodes: nodes.into(),
         children: HashMap::from([
             ("page".into(), vec!["inst".into()]),
             ("wide page".into(), vec!["wide".into()]),
             ("1:1".into(), kids),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let (ex, bounds) = bounded(&tree, "page", 1 << 20, 200_000);
     assert_eq!((bounds.stop, ex.nodes.len()), (Some(Stop::Bytes), 0));
@@ -443,9 +455,9 @@ fn a_bounded_expansion_charges_each_instance_ancestor_walk() {
         }
     }
     let tree = Tree {
-        nodes,
+        nodes: nodes.into(),
         children,
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     // Visiting the 4,000 stored nodes fits easily; the walks do not.
     let (_, bounds) = bounded(&tree, "0:0", 100_000, 1 << 30);
@@ -477,13 +489,13 @@ fn under_long_key<'v>(
     ]);
     nodes.extend(extra.iter().map(|(k, v)| (k.to_string(), *v)));
     let tree = Tree {
-        nodes,
+        nodes: nodes.into(),
         children: HashMap::from([
             ("page".into(), vec!["inst".into()]),
             ("1:1".into(), vec![long]),
             ("2:2".into(), inner_children),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     bounded(&tree, "page", 1 << 20, bytes)
 }
@@ -646,12 +658,13 @@ fn a_bounded_expansion_charges_the_name_a_patch_keeps_beside_its_props() {
             ("1:1".into(), &outer),
             ("2:2".into(), &inner),
             ("c".into(), &nested),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([
             ("page".into(), vec!["inst".into()]),
             ("1:1".into(), vec!["c".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     assert_eq!(
         bounded(&tree, "page", 1 << 20, 3_000_000).1.stop,
@@ -691,9 +704,10 @@ fn a_bounded_expansion_charges_the_enum_names_overrides_copy() {
             ("page".into(), &page),
             ("inst".into(), &inst),
             ("1:1".into(), &main),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([("page".into(), vec!["inst".into()])]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     assert_eq!(
         bounded(&tree, "page", 1 << 20, 4_000_000).1.stop,
@@ -739,12 +753,13 @@ fn a_bounded_expansion_charges_the_field_names_a_nested_merge_clones() {
             ("1:1".into(), &outer),
             ("2:2".into(), &inner),
             ("c".into(), &nested),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([
             ("page".into(), vec!["inst".into()]),
             ("1:1".into(), vec!["c".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     assert_eq!(
         bounded(&tree, "page", 1 << 20, 15_000_000).1.stop,
@@ -779,9 +794,9 @@ fn a_bounded_expansion_charges_placement_and_size_conversions() {
     ]);
     nodes.extend(kids.iter().map(|k| (k.clone(), &layer)));
     let tree = Tree {
-        nodes,
+        nodes: nodes.into(),
         children: HashMap::from([("page".into(), vec!["inst".into()]), ("1:1".into(), kids)]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     assert_eq!(
         bounded(&tree, "page", 1 << 20, 15_000_000).1.stop,
@@ -828,9 +843,9 @@ fn a_bounded_expansion_charges_no_size_copy_where_both_outlines_are_derived() {
     ]);
     nodes.extend(kids.iter().map(|k| (k.clone(), &layer)));
     let tree = Tree {
-        nodes,
+        nodes: nodes.into(),
         children: HashMap::from([("page".into(), vec!["inst".into()]), ("1:1".into(), kids)]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     // Two charged size copies per layer alone would pass 20 MB.
     assert_eq!(bounded(&tree, "page", 1 << 20, 4_000_000).1.stop, None);
@@ -871,9 +886,9 @@ fn a_bounded_expansion_charges_the_field_names_an_expanded_node_copies() {
     ]);
     nodes.extend(kids.iter().map(|k| (k.clone(), &layer)));
     let tree = Tree {
-        nodes,
+        nodes: nodes.into(),
         children: HashMap::from([("page".into(), vec!["inst".into()]), ("1:1".into(), kids)]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     assert_eq!(
         bounded(&tree, "page", 1 << 20, 15_000_000).1.stop,
@@ -928,12 +943,13 @@ fn a_bounded_expansion_charges_comparing_large_reference_ids() {
                 ("inst".into(), &inst),
                 ("1:1".into(), &main),
                 ("5:1".into(), &layer),
-            ]),
+            ])
+            .into(),
             children: HashMap::from([
                 ("page".into(), vec!["inst".into()]),
                 ("1:1".into(), vec!["5:1".into()]),
             ]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         assert_eq!(
             bounded(&tree, "page", 200_000, 64 << 20).1.stop,
@@ -974,12 +990,12 @@ fn a_bounded_expansion_charges_each_binding_for_the_map_entries_it_reads() {
         ("5:1".into(), &layer),
     ]);
     let tree = Tree {
-        nodes,
+        nodes: nodes.into(),
         children: HashMap::from([
             ("page".into(), ids.clone()),
             ("1:1".into(), vec!["5:1".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     assert_eq!(
         bounded(&tree, "page", 2_000_000, 64 << 20).1.stop,
@@ -1050,9 +1066,9 @@ fn properties_bind_by_equal_definition_ids_of_any_shape() {
         )]);
         let main = obj(vec![]);
         let tree = Tree {
-            nodes: HashMap::from([("1:1".into(), &main), ("5:1".into(), &layer)]),
+            nodes: HashMap::from([("1:1".into(), &main), ("5:1".into(), &layer)]).into(),
             children: HashMap::from([("1:1".into(), vec!["5:1".into()])]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         bind_properties(&tree, "1:1", "", Patches::new(), &inst, &Patch::default())
             .get("5:1")
@@ -1070,9 +1086,9 @@ fn maximal_charges_stop_on_work_instead_of_overflowing() {
     };
     assert_eq!(cost.comparisons(usize::MAX), usize::MAX);
     let tree = Tree {
-        nodes: HashMap::new(),
+        nodes: HashMap::new().into(),
         children: HashMap::new(),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let mut ex = Expander {
         bounds: Some(Bounds {
@@ -1118,12 +1134,13 @@ fn a_bounded_expansion_skips_a_nested_instance_of_a_missing_component() {
             ("inst".into(), &inst),
             ("1:1".into(), &main),
             ("nested".into(), &nested),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([
             ("page".into(), vec!["inst".into()]),
             ("1:1".into(), vec!["nested".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let (ex, bounds) = bounded(&tree, "page", 1 << 20, 1 << 20);
     assert_eq!(bounds.stop, None);
@@ -1150,9 +1167,9 @@ fn a_bounded_expansion_charges_the_names_it_copies() {
         ("child".into(), &child),
     ]);
     let tree = Tree {
-        nodes,
+        nodes: nodes.into(),
         children: HashMap::from([("page".into(), insts), ("1:1".into(), vec!["child".into()])]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let (ex, bounds) = bounded(&tree, "page", 1 << 20, 100_000);
     assert_eq!(bounds.stop, Some(Stop::Bytes));
@@ -1164,12 +1181,12 @@ fn a_bounded_expansion_charges_the_names_it_copies() {
 fn subtree_visits_a_cycle_once() {
     let node = obj(vec![]);
     let tree = Tree {
-        nodes: HashMap::from([("a".into(), &node), ("b".into(), &node)]),
+        nodes: HashMap::from([("a".into(), &node), ("b".into(), &node)]).into(),
         children: HashMap::from([
             ("a".into(), vec!["b".into()]),
             ("b".into(), vec!["a".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     assert_eq!(subtree(&tree, "a"), vec!["a", "b"]);
 }
@@ -1195,12 +1212,13 @@ fn a_repeated_sublayer_id_is_expanded_once() {
             ("1:1".into(), &main),
             ("a".into(), &a),
             ("b".into(), &b),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([
             ("1:1".into(), vec!["a".into()]),
             ("a".into(), vec!["b".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let ex = expand_instances(&tree, "inst");
     assert_eq!(
@@ -1246,12 +1264,13 @@ fn boolean_component_properties_hide_nested_subtrees() {
             ("1:1".into(), &main),
             ("child".into(), &child),
             ("leaf".into(), &leaf),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([
             ("1:1".into(), vec!["child".into()]),
             ("child".into(), vec!["leaf".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let ex = expand_instances(&tree, "inst");
     assert_eq!(
@@ -1335,12 +1354,13 @@ fn consumption_map_property_refs_bind_and_win_over_legacy_refs() {
             ("1:3".into(), &label),
             ("1:4".into(), &badge),
             ("1:5".into(), &plain),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([(
             "1:1".into(),
             vec!["1:2".into(), "1:3".into(), "1:4".into(), "1:5".into()],
         )]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let ex = expand_instances(&tree, "inst");
     let props = |id: &str| &ex.nodes[id].props;
@@ -1478,12 +1498,13 @@ fn text_component_properties_reach_expanded_children_without_replacing_overrides
                 ("1:2".into(), &main),
                 ("1:3".into(), &nested),
                 ("1:4".into(), &child),
-            ]),
+            ])
+            .into(),
             children: HashMap::from([
                 ("1:1".into(), vec!["1:4".into(), "1:3".into()]),
                 ("1:2".into(), vec!["1:4".into()]),
             ]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         let ex = expand_instances(&tree, "inst");
         assert_eq!(ex.nodes["Iinst;1:4"].props["textData"]["characters"], text);
@@ -1519,12 +1540,13 @@ fn swaps_use_the_new_mains_visibility_unless_overridden() {
             ("child".into(), &child),
             ("target".into(), &target),
             ("leaf".into(), &leaf),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([
             ("main".into(), vec!["child".into()]),
             ("target".into(), vec!["leaf".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     for visible in [None, Some(false)] {
         let mut ex = Expander {
@@ -1627,13 +1649,14 @@ fn symbol_properties_on_nested_overrides_swap_the_referenced_instance() {
             ("icon".into(), &icon),
             ("1:4".into(), &target),
             ("leaf".into(), &leaf),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([
             ("1:1".into(), vec!["1:3".into()]),
             ("1:2".into(), vec!["icon".into()]),
             ("1:4".into(), vec!["leaf".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let ex = expand_instances(&tree, "inst");
     assert_eq!(ex.nodes["Iinst;1:3;icon"].source, "1:4");
@@ -1704,13 +1727,14 @@ fn an_unset_swap_property_keeps_the_default_main_and_its_children() {
             ("icon".into(), &icon),
             ("1:5".into(), &main),
             ("leaf".into(), &leaf),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([
             ("1:1".into(), vec!["1:3".into()]),
             ("1:2".into(), vec!["icon".into()]),
             ("1:5".into(), vec!["leaf".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let ex = expand_instances(&tree, "inst");
     assert!(ex.nodes.contains_key("Iinst;1:3;icon;leaf"));
@@ -1862,9 +1886,9 @@ fn entries_on_the_same_path_keep_both_swap_and_size() {
 #[test]
 fn an_estimate_stops_at_the_remaining_work() {
     let tree = Tree {
-        nodes: HashMap::new(),
+        nodes: HashMap::new().into(),
         children: HashMap::new(),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let mut ex = Expander {
         bounds: Some(Bounds {
@@ -2014,9 +2038,10 @@ fn rectangle_tree<'a>(
             ("inst".into(), inst),
             ("1:1".into(), main),
             ("1:2".into(), rect),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([("1:1".into(), vec!["1:2".into()])]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     }
 }
 
@@ -2129,9 +2154,10 @@ fn a_scaled_then_resized_instance_fits_from_its_scaled_main() {
             ("1:1".into(), &main),
             ("1:2".into(), &scale),
             ("1:3".into(), &min),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([("1:1".into(), vec!["1:2".into(), "1:3".into()])]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let ex = expand_instances(&tree, "inst");
     assert_eq!(
@@ -2220,12 +2246,17 @@ fn inner_main_and_dots() -> (Value<'static>, Value<'static>, Value<'static>) {
 fn nested_tree<'a>(nodes: [&'a Value<'static>; 6]) -> Tree<'a> {
     let ids = ["inst", "1:1", "1:2", "2:1", "2:2", "2:3"];
     Tree {
-        nodes: ids.iter().map(|id| id.to_string()).zip(nodes).collect(),
+        nodes: ids
+            .iter()
+            .map(|id| id.to_string())
+            .zip(nodes)
+            .collect::<HashMap<_, _>>()
+            .into(),
         children: HashMap::from([
             ("1:1".into(), vec!["1:2".into()]),
             ("2:1".into(), vec!["2:2".into(), "2:3".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     }
 }
 
@@ -2358,14 +2389,15 @@ fn an_assigned_slot_takes_its_content_nodes_children() {
                 ("5:2".into(), &frame),
                 ("7:1".into(), &content),
                 ("7:2".into(), &frame),
-            ]),
+            ])
+            .into(),
             children: HashMap::from([
                 ("page".into(), vec!["inst".into()]),
                 ("1:1".into(), vec!["5:1".into()]),
                 ("5:1".into(), vec!["5:2".into()]),
                 ("7:1".into(), vec!["7:2".into()]),
             ]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         bounded(&tree, "page", 1 << 20, 64 << 20)
             .0
@@ -2460,14 +2492,15 @@ fn an_outer_override_assigns_a_nested_instances_slot() {
             ("5:2".into(), &frame),
             ("7:1".into(), &frame),
             ("7:2".into(), &frame),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([
             ("1:9".into(), vec!["1:8".into()]),
             ("1:1".into(), vec!["5:1".into()]),
             ("5:1".into(), vec!["5:2".into()]),
             ("7:1".into(), vec!["7:2".into()]),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     assert_eq!(
         expand_instances(&tree, "inst")

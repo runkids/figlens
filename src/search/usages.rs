@@ -123,7 +123,7 @@ pub(crate) fn libraries(tree: &Tree, bounds: &mut Bounds) -> Option<Libraries> {
         return None;
     }
     let mut out = Libraries::new();
-    for node in tree.nodes.values() {
+    for (_, node) in tree.nodes.decode_all() {
         let kind = match node.get("styleType") {
             Some(_) => "style",
             None if plugin_type(node) == "VARIABLE" => "variable",

@@ -20,11 +20,11 @@ fn a_too_deep_file_fails_the_catalog_instead_of_aborting() {
         }
     };
     let tree = Tree {
-        nodes: std::collections::HashMap::new(),
+        nodes: std::collections::HashMap::new().into(),
         children: (0..=crate::expand::MAX_DEPTH)
             .map(|k| (id(k), vec![id(k + 1)]))
             .collect(),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let error = checked_catalog(&tree).unwrap_err();
     assert!(error.to_string().contains("layer depth"), "{error}");
@@ -290,9 +290,13 @@ fn a_deep_effective_result_opens_and_queries_by_its_exact_id() {
         }
     }
     let tree = Tree {
-        nodes: nodes.iter().map(|(id, n)| (id.clone(), n)).collect(),
+        nodes: nodes
+            .iter()
+            .map(|(id, n)| (id.clone(), n))
+            .collect::<HashMap<_, _>>()
+            .into(),
         children,
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     served_tree(&tree, |r| {
         let found = reply(r, "search/1?q=deepest");

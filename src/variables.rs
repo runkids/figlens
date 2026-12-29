@@ -379,12 +379,13 @@ mod tests {
                 ("0:1".into(), &page),
                 ("1:1".into(), &set),
                 ("1:2".into(), &variable),
-            ]),
+            ])
+            .into(),
             children: HashMap::from([
                 ("0:0".into(), vec!["0:1".into()]),
                 ("0:1".into(), vec!["1:1".into(), "1:2".into()]),
             ]),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         let id = "VariableCollectionId:sk/9:9";
         assert_eq!(variables(&tree, None)["collections"], json!([]));
@@ -432,13 +433,17 @@ mod tests {
         let page = obj(vec![("type", K::Enum("NodeType", "CANVAS"))]);
         let id = |n: &K| crate::guid_key(n.get("guid").unwrap()).unwrap();
         let mut tree = Tree {
-            nodes: nodes.iter().map(|n| (id(n), n)).collect(),
+            nodes: nodes
+                .iter()
+                .map(|n| (id(n), n))
+                .collect::<std::collections::HashMap<_, _>>()
+                .into(),
             children: [
                 ("0:0".into(), vec!["0:1".into()]),
                 ("0:1".into(), nodes.iter().map(id).collect()),
             ]
             .into(),
-            blobs: Vec::new(),
+            blobs: Vec::new().into(),
         };
         tree.nodes.insert("0:1".into(), &page);
         let ids = |snapshot: Json| -> Vec<String> {

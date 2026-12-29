@@ -131,9 +131,9 @@ fn compact_response_budget_does_not_reject_the_larger_rest_form() {
     let mut nodes = HashMap::from([("0:1".into(), &parent)]);
     nodes.extend(ids.iter().map(|id| (id.clone(), &child)));
     let tree = crate::Tree {
-        nodes,
+        nodes: nodes.into(),
         children: HashMap::from([("0:1".into(), ids)]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     let default = super::super::resolve_nodes(&tree, "0:1").unwrap();
     for subtrees in [false, true] {

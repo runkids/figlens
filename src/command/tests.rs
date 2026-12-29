@@ -1150,7 +1150,8 @@ fn variables_commands_distinguish_local_variables_from_frame_bindings() {
             ("0:3".into(), &set),
             ("0:4".into(), &used),
             ("0:5".into(), &unused),
-        ]),
+        ])
+        .into(),
         children: HashMap::from([
             ("0:0".into(), vec!["0:2".into()]),
             (
@@ -1158,7 +1159,7 @@ fn variables_commands_distinguish_local_variables_from_frame_bindings() {
                 vec!["0:1".into(), "0:3".into(), "0:4".into(), "0:5".into()],
             ),
         ]),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     for (cli, arguments, expected) in [
         (
@@ -1393,9 +1394,9 @@ fn mcp_nodes_rejects_an_oversized_selection_early_then_serves_the_next_call() {
         frame("small".into()),
     );
     let tree = Tree {
-        nodes: HashMap::from([("0:1".into(), &large), ("0:2".into(), &small)]),
+        nodes: HashMap::from([("0:1".into(), &large), ("0:2".into(), &small)]).into(),
         children: HashMap::new(),
-        blobs: Vec::new(),
+        blobs: Vec::new().into(),
     };
     // call_tool skips the wire-size check, so only the early guard can reject here.
     let fixture = std::path::Path::new("examples/first-success/design.fig");
