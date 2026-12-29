@@ -17,7 +17,10 @@ import time
 bun, cli, plugin, binary, output_arg = sys.argv[1:]
 output = Path(output_arg).resolve()
 project = output / 'project 空白'
+# Some GitHub runners are EC2 hosts, where OMP assumes an instance role and selects a Bedrock model
+# (#289): the check waits for 'no-model'.
 environment = {'PATH': '/usr/bin:/bin', 'HOME': str(output / 'home'), 'TERM': 'xterm-256color',
+               'AWS_EC2_METADATA_DISABLED': 'true',
                'PI_CODING_AGENT_DIR': str(output / 'agent-tui'), 'FIGLENS_BIN': binary}
 pid, fd = pty.fork()
 if pid == 0:
