@@ -297,6 +297,14 @@ jobs:
             --opencode-sdk samples/plugin-research/hosts/opencode/node_modules/@opencode/client \
             --omp-sdk samples/plugin-research/hosts/omp/node_modules/@oh-my-pi/pi-coding-agent \
             --bun "$(command -v bun)"
+      # What OMP drew on synthetic input, kept only when its terminal check fails (#289).
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omp-tui-failure-${{ github.run_attempt }}
+          path: samples/omp-tui-failure/
+          if-no-files-found: ignore
+          retention-days: 30
 
   # The OpenCode and OMP watch and stale-context checks on the public design, on the other OSes;
   # the full host lane above, with the mapping fixture, stays on Linux.
