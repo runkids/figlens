@@ -19,7 +19,7 @@ pub fn variables(tree: &Tree, document: Option<&Json>) -> Json {
                 .flatten()
                 .filter(|v| v["type"] == "VARIABLE" && !v["key"].is_string())
                 .collect();
-            in_panel_order(&mut local);
+            sort_by_position(&mut local);
             for v in local {
                 push(
                     &mut ids,
@@ -42,7 +42,7 @@ pub fn in_collection(tree: &Tree, id: &str) -> Json {
             v["type"] == "VARIABLE" && collection_id(&v["variableSetID"]).as_deref() == Some(id)
         })
         .collect();
-    in_panel_order(&mut members);
+    sort_by_position(&mut members);
     let mut ids = Vec::new();
     for v in members {
         // A cached copy is bound by its library key and version, as `lookup` reads it back.
@@ -57,7 +57,7 @@ pub fn in_collection(tree: &Tree, id: &str) -> Json {
 
 /// Sorts by `sortPosition`, which repeats between collections, then by id: `Vars` has no order
 /// of its own.
-fn in_panel_order(list: &mut [&Json]) {
+fn sort_by_position(list: &mut [&Json]) {
     list.sort_by_cached_key(|v| {
         (
             v["sortPosition"].as_str().unwrap_or("").to_owned(),
