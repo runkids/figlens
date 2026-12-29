@@ -217,6 +217,10 @@ fn build(
             categories.extend(annotations::categories(&to_json(stored)));
         }
     }
+    // The map has no order; without one, equal copies would resolve differently on each run.
+    for copies in styles.values_mut() {
+        copies.sort_by_key(|id| variable_order(id));
+    }
     // Every expansion under a selected stored root is emitted, so expansion can stop early too.
     let ex = if budget.is_some_and(|b| b.compact) {
         let (ex, bounds) = crate::expand::expand_instances_bounded(
@@ -514,7 +518,7 @@ struct Builder<'t, 'a> {
     ex: Expansion,
     base: Mat,
     vars: Vars,
-    /// Library style key → the ids of its copies in this file.
+    /// Library style key → the ids of its copies in this file, lowest first.
     styles: HashMap<String, Vec<String>>,
     /// Keep each node's render input (`_r`) in the output.
     render: bool,
@@ -1432,6 +1436,7 @@ pub(crate) fn variable_id(r: &Json) -> Option<String> {
 }
 
 /// The plugin's order of bound variables: library ones by key, then local ones by numeric guid.
+/// Plain node ids sort by the same numbers.
 fn variable_order(id: &str) -> (bool, String, u64, u64) {
     let id = id.trim_start_matches("VariableID:");
     if let Some((key, _)) = id.split_once('/') {
@@ -1871,6 +1876,59 @@ mod tests {
         assert_eq!(
             nodes(&tree, "1:1")["styles"]["2:1"],
             json!({"name": "Brand/Primary", "styleType": "FILL", "remote": true, "description": "", "key": "abc123"})
+        );
+    }
+
+    #[test]
+    fn a_style_with_several_copies_always_resolves_to_the_same_one() {
+        use kiwi_schema::Value as K;
+        use std::collections::HashSet;
+        let object = |fields: Vec<(&'static str, K<'static>)>| {
+            K::Object("Test", fields.into_iter().collect())
+        };
+        let text = |s: &'static str| K::String(s.into());
+        let style = |version| {
+            object(vec![
+                ("name", text("Shadow")),
+                ("styleType", K::Enum("StyleType", "EFFECT")),
+                ("key", text("abc123")),
+                ("version", text(version)),
+            ])
+        };
+        let resolved = |copies: [(&str, &'static str); 2], version| {
+            let copies = copies.map(|(id, version)| (id.to_owned(), style(version)));
+            let reference = object(vec![("key", text("abc123")), ("version", text(version))]);
+            let frame = object(vec![
+                ("type", K::Enum("NodeType", "FRAME")),
+                ("styleIdForEffect", object(vec![("assetRef", reference)])),
+            ]);
+            // Every map has its own random order.
+            let ids = (0..32).map(|_| {
+                let mut stored = HashMap::from([("1:1".into(), &frame)]);
+                stored.extend(copies.iter().map(|(id, style)| (id.clone(), style)));
+                let tree = Tree {
+                    nodes: stored,
+                    children: HashMap::new(),
+                    blobs: Vec::new(),
+                };
+                nodes(&tree, "1:1")["document"]["styles"]["effect"].to_string()
+            });
+            ids.collect::<HashSet<_>>()
+        };
+        // Equal copies: the lowest id by number, not by text.
+        assert_eq!(
+            resolved([("10:1", "5:0"), ("9:2", "5:0")], "5:0"),
+            HashSet::from(["\"9:2\"".into()])
+        );
+        // No copy has the referenced version.
+        assert_eq!(
+            resolved([("10:1", "5:0"), ("9:2", "6:0")], "7:0"),
+            HashSet::from(["\"9:2\"".into()])
+        );
+        // The referenced version wins over a lower id.
+        assert_eq!(
+            resolved([("10:1", "5:0"), ("9:2", "6:0")], "5:0"),
+            HashSet::from(["\"10:1\"".into()])
         );
     }
 
