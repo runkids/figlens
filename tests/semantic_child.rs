@@ -1019,7 +1019,6 @@ fn mcp_hybrid_without_a_profile_reuses_the_text_index() {
 
 fn a_changed_model_file_is_refused_before_the_child_starts() {
     let dir = test_support::TestDir::new();
-    // Its own weights, so no warm child of an earlier test shares its profile id.
     let p = probe(&dir, "weights to change");
     std::fs::write(
         std::path::absolute(dir.join(""))
@@ -3044,7 +3043,14 @@ fn main() {
     if let [_, flag, name] = args.as_slice()
         && flag == "__test"
     {
-        return tests.iter().find(|(n, _)| n == name).unwrap().1();
+        // Tests that fail at once share stderr, so each panic says whose it is.
+        let (name, print) = (name.clone(), std::panic::take_hook());
+        let test = tests.iter().find(|(n, _)| *n == name).unwrap().1;
+        std::panic::set_hook(Box::new(move |panic| {
+            eprintln!("in test {name}:");
+            print(panic);
+        }));
+        return test();
     }
     let filter = args.iter().skip(1).find(|a| !a.starts_with('-'));
     tests.retain(|(name, _)| filter.is_none_or(|f| name.contains(f.as_str())));
@@ -3055,14 +3061,17 @@ fn main() {
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
             scope.spawn(|| {
                 while let Some((name, _)) = tests.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let ok = std::process::Command::new(&args[0])
+                    let status = std::process::Command::new(&args[0])
                         .args(["__test", name])
                         .stdin(std::process::Stdio::null())
                         .status()
-                        .unwrap()
-                        .success();
-                    println!("test {name} ... {}", if ok { "ok" } else { "FAILED" });
-                    failed.fetch_add(usize::from(!ok), Ordering::Relaxed);
+                        .unwrap();
+                    if status.success() {
+                        println!("test {name} ... ok");
+                    } else {
+                        println!("test {name} ... FAILED ({status})");
+                        failed.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             });
         }
