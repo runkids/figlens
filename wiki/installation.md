@@ -37,7 +37,7 @@ OpenCode/OMP profiles use explicit runtime/SDK paths and the same extracted cand
 |---|---|---|---|
 | Ubuntu x64 | 18.0.0 | Not run: runtime unsupported | Exact CLI/npm engine floor |
 | Ubuntu x64 | 22.19.0 | 1.3.0 | Exact Pi Node floor and minimum supported SDK |
-| macOS 15 arm64 | 24 | 1.4.0 | Representative Node/SDK on macOS (`installation-macos`, not on pull requests) |
+| macOS 15 arm64 | 24 | 1.4.0 | Representative Node/SDK on macOS (not on pull requests) |
 | Windows x64 | 24 | 1.4.0 | Real release-format extraction/startup and Pi loader |
 
 The CLI package declares Node >=18; Pi 1.3.0 and 1.4.0 each declare >=22.19.0. The private workspace still declares >=22; clarify that to >=22.19.0 if it is intended to describe Pi SDK development. This batch does not raise either manifest's engines to avoid failures. macOS Intel, Linux arm64, Windows arm64 emulation, and the full OS × Node cross-product are not covered by this small installation matrix. See GitHub's [runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) for the architecture of each label. CI runs are separate evidence: local successes do not establish a hosted job pass.
