@@ -1672,7 +1672,7 @@ impl Failure {
             ),
             ErrorKind::ParseBudget => (
                 "parse_budget_exceeded",
-                "Use a smaller local copy or report the named limit for review.",
+                "Use a smaller local copy, or a smaller node if the message says so, or report the named limit for review.",
             ),
             ErrorKind::ResponseBudget => (
                 "response_budget_exceeded",

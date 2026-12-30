@@ -220,10 +220,14 @@ pub(super) fn definitions(tree: &Tree, id: &str, k: &Obj, out: &mut Obj, evidenc
     let parent_id = list
         .filter(|definitions| !definitions.is_empty())
         .and_then(|_| parent_id(tree, id));
-    let parent = parent_id.as_ref().map(|id| to_json(tree.nodes[id]));
+    // Only this field: a component can also sit in an ordinary frame of any size.
+    let parent = parent_id
+        .as_ref()
+        .and_then(|id| tree.nodes[id].get("componentPropDefs"))
+        .map(to_json);
     let parents = parent
         .iter()
-        .flat_map(|p| p["componentPropDefs"].as_array().into_iter().flatten())
+        .flat_map(|list| list.as_array().into_iter().flatten())
         .filter_map(|d| Some((guid(&d["id"])?, d)))
         .collect::<HashMap<_, _>>();
     let mut declarations = Obj::new();

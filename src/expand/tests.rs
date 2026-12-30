@@ -50,6 +50,9 @@ fn auto_layout_children_do_not_apply_constraints_again() {
             blobs: Vec::new().into(),
         };
         let mut ex = Expander {
+            held: 0,
+            max_held: usize::MAX,
+            held_over: false,
             bounds: None,
             depth: 0,
             sizes: HashMap::new(),
@@ -121,6 +124,9 @@ fn swapped_names_use_the_component_set_unless_explicitly_overridden() {
     };
     for name in [None, Some("explicit name".to_owned())] {
         let mut ex = Expander {
+            held: 0,
+            max_held: usize::MAX,
+            held_over: false,
             bounds: None,
             depth: 0,
             sizes: HashMap::new(),
@@ -1091,6 +1097,9 @@ fn maximal_charges_stop_on_work_instead_of_overflowing() {
         blobs: Vec::new().into(),
     };
     let mut ex = Expander {
+        held: 0,
+        max_held: usize::MAX,
+        held_over: false,
         bounds: Some(Bounds {
             work: 10,
             bytes: 10,
@@ -1550,6 +1559,9 @@ fn swaps_use_the_new_mains_visibility_unless_overridden() {
     };
     for visible in [None, Some(false)] {
         let mut ex = Expander {
+            held: 0,
+            max_held: usize::MAX,
+            held_over: false,
             bounds: None,
             depth: 0,
             sizes: HashMap::new(),
@@ -1891,6 +1903,9 @@ fn an_estimate_stops_at_the_remaining_work() {
         blobs: Vec::new().into(),
     };
     let mut ex = Expander {
+        held: 0,
+        max_held: usize::MAX,
+        held_over: false,
         bounds: Some(Bounds {
             work: 10,
             bytes: usize::MAX,

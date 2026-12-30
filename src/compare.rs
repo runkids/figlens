@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value as Json;
 
-use crate::expand::{Vec2, abs_matrix, expand_instances, plugin_type, subtree};
+use crate::expand::{Vec2, abs_matrix, plugin_type, subtree};
 use crate::rest::is_full_ellipse;
 use crate::{Tree, guid_key};
 
@@ -244,7 +244,7 @@ pub fn compare(
         }
     }
 
-    let expanded = expand_instances(tree, root).nodes;
+    let expanded = crate::rest::expand_every(tree, root)?.nodes;
     let mut inst: Vec<(&'static str, Vec<String>)> = [
         "inst-missing",
         "inst-extra",

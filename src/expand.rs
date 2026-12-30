@@ -590,6 +590,55 @@ pub(crate) fn kiwi_bytes(v: &Value, left: &mut usize) -> usize {
     }
 }
 
+/// The most `heap_bytes` a value takes per byte of its `kiwi_bytes`: an empty object in an array.
+pub(crate) const HEAP_PER_BYTE: usize = 14;
+
+/// Bytes a map of `n` entries allocates: a B-tree node has room for 11 and is about half full.
+fn map_bytes(n: usize) -> usize {
+    (n / 6 + 1) * 11 * (size_of::<String>() + size_of::<Json>())
+}
+
+/// The memory `v` allocates outside its own slot.
+pub(crate) fn heap_bytes(v: &Json) -> usize {
+    match v {
+        Json::String(s) => s.len(),
+        Json::Array(a) => size_of_val(&a[..]) + a.iter().map(heap_bytes).sum::<usize>(),
+        Json::Object(o) => object_bytes(o),
+        _ => 0,
+    }
+}
+
+/// `heap_bytes` of an object's fields.
+pub(crate) fn object_bytes(o: &Map<String, Json>) -> usize {
+    if o.is_empty() {
+        return 0;
+    }
+    map_bytes(o.len())
+        + o.iter()
+            .map(|(k, v)| k.len() + heap_bytes(v))
+            .sum::<usize>()
+}
+
+/// `heap_bytes` of `v` once converted. An empty object counts as a filled one, since REST output
+/// gives an empty paint or effect its default fields.
+pub(crate) fn kiwi_heap_bytes(v: &Value) -> usize {
+    match v {
+        Value::String(s) => s.len(),
+        Value::Enum(_, name) => name.len(),
+        Value::Bytes(b) => 2 * b.len(),
+        Value::Array(a) => {
+            size_of::<Json>() * a.len() + a.iter().map(kiwi_heap_bytes).sum::<usize>()
+        }
+        Value::Object(_, o) => {
+            map_bytes(o.len())
+                + o.iter()
+                    .map(|(k, v)| k.len() + kiwi_heap_bytes(v))
+                    .sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
 fn patches_bytes(patches: &Patches, left: &mut usize) -> usize {
     sum_while(patches, left, |(k, p), left| {
         let owned = [p.name.as_ref(), p.swap.as_ref()]
@@ -604,6 +653,19 @@ fn patches_bytes(patches: &Patches, left: &mut usize) -> usize {
         });
         128 + k.len() + owned + props
     })
+}
+
+/// The memory `patches` take.
+fn patches_heap(patches: &Patches) -> usize {
+    let of = |(k, p): (&String, &Patch)| {
+        let owned = [p.name.as_ref(), p.swap.as_ref(), p.slot.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(String::len)
+            .sum::<usize>();
+        size_of::<(String, Patch)>() + k.len() + owned + object_bytes(&p.props)
+    };
+    patches.iter().map(of).sum()
 }
 
 /// `kiwi_bytes` of override or derived `list` plus the strings `entries` keeps outside each
@@ -1034,6 +1096,8 @@ pub(crate) fn main_of<'t>(tree: &Tree<'t>, instance: &Value) -> Option<String> {
 struct Cost {
     nodes: usize,
     text: usize,
+    /// The part of `text` a property can set.
+    set_text: usize,
     refs: usize,
     keys: usize,
     /// Converted bytes of every reference's `defID`, which the file's schema can make any size.
@@ -1043,6 +1107,11 @@ struct Cost {
 }
 
 impl Cost {
+    /// The most text `assignments` assignments can copy.
+    fn copied_text(&self, assignments: usize) -> usize {
+        if assignments > 0 { self.set_text } else { 0 }
+    }
+
     /// Bytes binding assignments under `prefix` builds: a key per walked layer, kept for each
     /// reference it fills.
     fn binding(&self, assignments: usize, prefix: &str) -> usize {
@@ -1080,6 +1149,12 @@ struct Expander<'t, 'a> {
     budget: Option<usize>,
     /// Shared work bounds of `expand_instances_bounded`; `None` is unbounded.
     bounds: Option<Bounds>,
+    /// Memory the expanded nodes and the overrides of the instances around the current one take,
+    /// and the most they may.
+    held: usize,
+    max_held: usize,
+    /// `max_held` stopped the run.
+    held_over: bool,
     depth: usize,
     /// `symbol_cost` per component.
     sizes: HashMap<String, Cost>,
@@ -1088,30 +1163,66 @@ struct Expander<'t, 'a> {
 
 /// Expands every visible instance under `root` into `I<instance>;<path>` nodes.
 pub fn expand_instances(tree: &Tree, root: &str) -> Expansion {
-    expand_all(tree, root, None, None).0
+    expand_all(tree, root, None, None, usize::MAX, false).out
 }
 
 /// `expand_instances`, or `None` once the expanded nodes' emitted `id`, `name` and `type`
 /// alone exceed `bytes`: a lower bound of `root`'s REST JSON, so a fitting scope still expands.
 pub fn expand_instances_within(tree: &Tree, root: &str, bytes: usize) -> Option<Expansion> {
-    let (ex, _, exceeded) = expand_all(tree, root, Some(bytes), None);
-    (!exceeded).then_some(ex)
+    let ex = expand_all(tree, root, Some(bytes), None, usize::MAX, false);
+    (!ex.exceeded).then_some(ex.out)
+}
+
+/// What `expand_instances_held` expanded.
+pub(crate) struct Held {
+    pub ex: Expansion,
+    /// Memory `ex` takes.
+    pub bytes: usize,
+    /// The expanded nodes emit more than `expand_instances_within` allows.
+    pub emitted_over: bool,
+    pub stop: Option<Stop>,
+    /// The `held` limit is what stopped it.
+    pub held_over: bool,
+}
+
+/// `expand_instances_bounded` that also stops at `emitted` output bytes, if any, and once what it
+/// keeps takes more than `held` bytes (`Stop::Bytes`). `over_stored` also expands the instances
+/// that have stored children.
+pub(crate) fn expand_instances_held(
+    tree: &Tree,
+    root: &str,
+    emitted: Option<usize>,
+    held: usize,
+    over_stored: bool,
+    bounds: Bounds,
+) -> Held {
+    let ex = expand_all(tree, root, emitted, Some(bounds), held, over_stored);
+    let stop = ex.bounds.and_then(|b| b.stop);
+    Held {
+        ex: ex.out,
+        bytes: ex.held,
+        emitted_over: ex.exceeded && stop.is_none(),
+        stop,
+        held_over: ex.held_over,
+    }
 }
 
 /// `expand_instances` that spends `bounds` before each stored visit, override conversion or
 /// merge, expanded node and nesting level, and keeps what it expanded when they run out
 /// (`Bounds::stop`). Stored children still win over an expansion, as in REST output.
 pub fn expand_instances_bounded(tree: &Tree, root: &str, bounds: Bounds) -> (Expansion, Bounds) {
-    let (ex, bounds, _) = expand_all(tree, root, None, Some(bounds));
-    (ex, bounds.unwrap())
+    let ex = expand_all(tree, root, None, Some(bounds), usize::MAX, false);
+    (ex.out, ex.bounds.unwrap())
 }
 
-fn expand_all(
-    tree: &Tree,
+fn expand_all<'t, 'a>(
+    tree: &'t Tree<'a>,
     root: &str,
     budget: Option<usize>,
     bounds: Option<Bounds>,
-) -> (Expansion, Option<Bounds>, bool) {
+    max_held: usize,
+    over_stored: bool,
+) -> Expander<'t, 'a> {
     let mut ex = Expander {
         tree,
         out: Expansion {
@@ -1121,6 +1232,9 @@ fn expand_all(
         symbols: Vec::new(),
         budget,
         bounds,
+        held: 0,
+        max_held,
+        held_over: false,
         depth: 0,
         sizes: HashMap::new(),
         exceeded: false,
@@ -1143,7 +1257,10 @@ fn expand_all(
             continue;
         }
         // REST output keeps stored children over an expansion, so a bounded run skips it unread.
-        if (budget.is_some() || ex.bounds.is_some()) && tree.children.contains_key(&id) {
+        if (budget.is_some() || ex.bounds.is_some())
+            && !over_stored
+            && tree.children.contains_key(&id)
+        {
             continue;
         }
         let Some(main) = main_of(tree, inst) else {
@@ -1176,10 +1293,9 @@ fn expand_all(
                     + assignment_bytes(assignments, None, refs, left)
             };
             let binding = cost.binding(list_len(assignments), "");
-            if ex
-                .spend_estimated(work, text.saturating_add(binding), estimate)
-                .is_none()
-            {
+            let copied = cost.copied_text(list_len(assignments));
+            let bytes = ex.charged_text(text, copied).saturating_add(binding);
+            if !ex.spend_held(work, bytes, (copied, binding), estimate) {
                 break;
             }
         }
@@ -1203,9 +1319,13 @@ fn expand_all(
             inst.get("size").map(vec2),
         );
         ex.symbols = vec![main.clone()];
+        let Some(patches) = ex.hold_patches(&ov, &dv) else {
+            break;
+        };
         ex.expand(&id, &id, &main, &[], &ov, &dv, matrix, resize, scale);
+        ex.held -= patches;
     }
-    (ex.out, ex.bounds, ex.exceeded)
+    ex
 }
 
 impl Expander<'_, '_> {
@@ -1218,6 +1338,61 @@ impl Expander<'_, '_> {
             return false;
         }
         true
+    }
+
+    /// Counts `bytes` as held; false, ending the run, past the limit.
+    fn hold(&mut self, bytes: usize) -> bool {
+        self.held = self.held.saturating_add(bytes);
+        self.held_over |= self.held > self.max_held;
+        if self.held_over {
+            if let Some(b) = &mut self.bounds {
+                b.stop.get_or_insert(Stop::Bytes);
+            }
+            self.exceeded = true;
+        }
+        !self.held_over
+    }
+
+    /// Holds the overrides of one instance, which stay until its layers are expanded; what was
+    /// counted, or `None` past the limit. Runs without that limit do not measure.
+    fn hold_patches(&mut self, ov: &Patches, dv: &Patches) -> Option<usize> {
+        if self.max_held == usize::MAX {
+            return Some(0);
+        }
+        let bytes = patches_heap(ov) + patches_heap(dv);
+        self.hold(bytes).then_some(bytes)
+    }
+
+    /// The text of a component to charge for an instance that copies at most `copied` of it. A
+    /// search or diff without a `held` limit reports where its budget ended, so it keeps
+    /// charging all of it.
+    fn charged_text(&self, text: usize, copied: usize) -> usize {
+        if self.max_held == usize::MAX {
+            text
+        } else {
+            copied
+        }
+    }
+
+    /// `spend_estimated` for what is about to be converted and copied; false too when the most
+    /// memory it could take is more than what is left. `text` counts what is copied as JSON
+    /// besides what `estimate` measures, `keys` what is copied into plain strings.
+    fn spend_held(
+        &mut self,
+        work: usize,
+        bytes: usize,
+        (text, keys): (usize, usize),
+        estimate: impl FnOnce(&mut usize) -> usize,
+    ) -> bool {
+        let Some(estimated) = self.spend_estimated(work, bytes, estimate) else {
+            return false;
+        };
+        // A string that grew may have room for twice its length.
+        let most = text
+            .saturating_add(estimated)
+            .saturating_mul(HEAP_PER_BYTE)
+            .saturating_add(keys.saturating_mul(2));
+        most <= self.max_held.saturating_sub(self.held) || self.hold(usize::MAX)
     }
 
     /// Enters one more nesting level; false once a bounded run is too deep.
@@ -1271,9 +1446,20 @@ impl Expander<'_, '_> {
             ids.iter()
                 .filter_map(|id| tree.nodes.get(id).map(|n| (id, n)))
         };
-        let texts = present().filter_map(|(_, n)| n.get("textData"));
+        let texts = present().filter_map(|(_, n)| Some((n, n.get("textData")?)));
+        let mut set_text = 0usize;
         let text = self
-            .spend_estimated(0, 0, |left| texts.map(|t| kiwi_bytes(t, left)).sum())
+            .spend_estimated(0, 0, |left| {
+                let mut all = 0usize;
+                for (n, text) in texts {
+                    let bytes = kiwi_bytes(text, left);
+                    all += bytes;
+                    if prop_refs(n).iter().any(|(f, _)| *f == "TEXT_DATA") {
+                        set_text += bytes;
+                    }
+                }
+                all
+            })
             .unwrap_or(0);
         // Measured, not kept: only the walk is charged.
         let start = self.bounds.as_ref().map_or(0, |b| b.work).saturating_add(1);
@@ -1298,6 +1484,7 @@ impl Expander<'_, '_> {
         let cost = Cost {
             nodes: ids.len(),
             text,
+            set_text,
             refs,
             keys,
             defs,
@@ -1399,7 +1586,7 @@ impl Expander<'_, '_> {
                     + source.unwrap_or(child_id).len()
                     + prototype.unwrap_or(child_id).len()
                     + parent_key;
-                if self.spend_estimated(1, 200 + kept, estimate).is_none() {
+                if !self.spend_held(1, 200 + kept, (0, 0), estimate) {
                     return;
                 }
             }
@@ -1475,6 +1662,15 @@ impl Expander<'_, '_> {
                         return;
                     }
                 }
+            }
+            // `id` is kept twice, here and in its parent's list.
+            let node = size_of::<Expanded>()
+                + 2 * (size_of::<String>() + id.len())
+                + source.len()
+                + name.len()
+                + object_bytes(&props);
+            if !self.hold(node) {
+                return;
             }
             self.out
                 .children
@@ -1577,10 +1773,9 @@ impl Expander<'_, '_> {
                     let prefixes = (list_len(overrides) + list_len(derived))
                         .saturating_mul(pk.len() + 1)
                         .saturating_add(cost.binding(assignments, &pk));
-                    if self
-                        .spend_estimated(work, text.saturating_add(prefixes), estimate)
-                        .is_none()
-                    {
+                    let copied = cost.copied_text(assignments);
+                    let bytes = self.charged_text(text, copied).saturating_add(prefixes);
+                    if !self.spend_held(work, bytes, (copied, prefixes), estimate) {
                         return;
                     }
                 }
@@ -1601,6 +1796,9 @@ impl Expander<'_, '_> {
                     .get(&nested)
                     .and_then(|n| n.get("size"))
                     .map(|s| vec2(s).times(nested_scale));
+                let Some(patches) = self.hold_patches(&merged, &merged_derived) else {
+                    return;
+                };
                 self.symbols.push(nested.clone());
                 self.expand(
                     outer,
@@ -1613,6 +1811,7 @@ impl Expander<'_, '_> {
                     resized(main_size, size),
                     nested_scale,
                 );
+                self.held -= patches;
                 self.symbols.pop();
                 self.depth -= 1;
             } else if let Some(content) = slot {

@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value as Json, json};
 
 use crate::expand::{
-    Expansion, Mat, Vec2, abs_matrix, check_depth, expand_instances, expand_instances_within,
-    plugin_type,
+    Bounds, Expansion, HEAP_PER_BYTE, Mat, Stop, Vec2, abs_matrix, check_depth,
+    expand_instances_held, heap_bytes, kiwi_heap_bytes, object_bytes, plugin_type,
 };
 use crate::render::{self, Rect};
 use crate::{Tree, to_json};
@@ -286,21 +286,128 @@ pub(crate) fn style_id(tree: &Tree, styles: &Styles, r: &Json) -> Option<String>
         .cloned()
 }
 
-/// What one build converts, in `expand::kiwi_bytes`. The decoded-item limit counts a style's
-/// paints once, however many layers and ranges take a copy, and leaves room for a single layer
+/// What one build converts, copies and holds. The decoded-item limit counts a style's paints or
+/// a component's layers once, however many copies are taken, and leaves room for a single layer
 /// whose JSON needs gigabytes.
 #[derive(Clone, Copy)]
 struct Limits {
-    /// Paints copied from linked styles, all layers together.
+    /// `expand::kiwi_bytes` of the paints copied from linked styles, all layers together.
     style_paints: usize,
-    /// The stored fields of one layer.
+    /// `expand::kiwi_bytes` of the stored fields of one layer.
     layer: usize,
+    /// `expand::heap_bytes` of the JSON all layers hold at once, expanded ones included.
+    held: usize,
+    /// `expand::Bounds` of the instance expansion.
+    expand_work: usize,
+    expand_bytes: usize,
 }
 
 const LIMITS: Limits = Limits {
     style_paints: 128 * 1024 * 1024,
     layer: 128 * 1024 * 1024,
+    held: 2 * 1024 * 1024 * 1024,
+    expand_work: 128_000_000,
+    expand_bytes: 4 * 1024 * 1024 * 1024,
 };
+
+/// Like `parse::exceeded`, for limits a smaller scope stays under.
+fn too_large(kind: &str, limit: usize) -> crate::FigError {
+    crate::FigError::new(
+        crate::ErrorKind::ParseBudget,
+        format!(
+            "parse budget exceeded: {kind} (limit {limit}); select a smaller node, or report this limit for review"
+        ),
+    )
+}
+
+fn held_too_large(limit: usize) -> crate::FigError {
+    too_large("estimated memory of the selected layers", limit)
+}
+
+/// Whether `values`, converted together, stay under the layer limit and, on top of `held`, under
+/// the memory limit; past that one the error is `over`.
+fn check(
+    values: &[&kiwi_schema::Value],
+    held: usize,
+    limits: Limits,
+    over: fn(usize) -> crate::FigError,
+) -> Result<(), crate::FigError> {
+    let mut bytes = 0;
+    for v in values {
+        bytes += estimate(v, limits.layer - bytes)
+            .ok_or_else(|| crate::parse::exceeded("estimated bytes of one layer", limits.layer))?;
+    }
+    // Few layers come near the limit, so only those are measured before they are converted.
+    let left = limits.held.saturating_sub(held);
+    if bytes.saturating_mul(HEAP_PER_BYTE) > left
+        && values.iter().map(|v| kiwi_heap_bytes(v)).sum::<usize>() > left
+    {
+        return Err(over(limits.held));
+    }
+    Ok(())
+}
+
+/// `kiwi_bytes` of `v`; `None` when they are more than `left`.
+fn estimate(v: &kiwi_schema::Value, left: usize) -> Option<usize> {
+    // Every value counts at least one byte, so an estimate cut short is over too.
+    let bytes = crate::expand::kiwi_bytes(v, &mut left.saturating_add(1));
+    (bytes <= left).then_some(bytes)
+}
+
+/// Every visible instance under `root` expanded, those with stored children too, which REST
+/// output leaves as stored.
+pub(crate) fn expand_every(tree: &Tree, root: &str) -> Result<Expansion, crate::FigError> {
+    let run = expand_within(tree, root, None, 0, LIMITS, true)?;
+    Ok(run.expect("only an emitted budget leaves it out").0)
+}
+
+/// `root`'s instances expanded within `limits`, and the memory that takes on top of `held`;
+/// `None` once they alone emit more than `emitted` bytes.
+fn expand_within(
+    tree: &Tree,
+    root: &str,
+    emitted: Option<usize>,
+    held: usize,
+    limits: Limits,
+    over_stored: bool,
+) -> Result<Option<(Expansion, usize)>, crate::FigError> {
+    let run = expand_instances_held(
+        tree,
+        root,
+        emitted,
+        limits.held.saturating_sub(held),
+        over_stored,
+        Bounds {
+            work: limits.expand_work,
+            bytes: limits.expand_bytes,
+            // A chain that stored children hide from REST output ends there without an error.
+            depth: if over_stored {
+                usize::MAX
+            } else {
+                crate::expand::MAX_DEPTH
+            },
+            // The work limit ends the run: a time limit would refuse a design on a slow computer.
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(24 * 60 * 60),
+            stop: None,
+        },
+    );
+    if run.emitted_over {
+        return Ok(None);
+    }
+    match run.stop {
+        None => Ok(Some((run.ex, run.bytes))),
+        Some(Stop::Bytes) if run.held_over => Err(held_too_large(limits.held)),
+        Some(Stop::Bytes) => Err(too_large(
+            "estimated bytes copied while expanding instances",
+            limits.expand_bytes,
+        )),
+        Some(Stop::Depth) => Err(crate::parse::exceeded(
+            "layer depth",
+            crate::expand::MAX_DEPTH,
+        )),
+        Some(_) => Err(too_large("steps expanding instances", limits.expand_work)),
+    }
+}
 
 fn build(
     tree: &Tree,
@@ -321,6 +428,7 @@ fn build_within(
     let styles = library_styles(tree);
     let mut dev_status = HashMap::new();
     let mut categories = HashMap::new();
+    let mut held = 0;
     for (_, node) in tree.nodes.file_wide() {
         // Each page records the Ready for dev status of its frames and sections.
         if let Some(kiwi_schema::Value::Array(entries)) =
@@ -339,15 +447,29 @@ fn build_within(
         }
         // The document lists its annotation categories.
         if let Some(stored) = node.get("annotationCategories") {
-            categories.extend(annotations::categories(&to_json(stored)));
+            let over = |limit| {
+                crate::parse::exceeded(
+                    "estimated memory of the file's annotation categories",
+                    limit,
+                )
+            };
+            check(&[stored], held, limits, over)?;
+            let stored = to_json(stored);
+            held += heap_bytes(&stored);
+            categories.extend(annotations::categories(&stored));
         }
     }
+    let vars = variables_within(tree, &mut held, limits)?;
     // Every expansion under a selected stored root is emitted, so expansion can stop early too.
-    let ex = if budget.is_some_and(|b| b.compact) {
-        let (ex, bounds) = crate::expand::expand_instances_bounded(
+    let (ex, expanded) = if budget.is_some_and(|b| b.compact) {
+        let run = expand_instances_held(
             tree,
             root,
-            crate::expand::Bounds {
+            None,
+            // `bytes` below allows no more than a fraction of `held`.
+            usize::MAX,
+            false,
+            Bounds {
                 work: 2_000_000,
                 bytes: 64 * 1024 * 1024,
                 depth: crate::expand::MAX_DEPTH,
@@ -355,50 +477,54 @@ fn build_within(
                 stop: None,
             },
         );
-        if bounds.stop.is_some() {
+        if run.stop.is_some() {
             return Err(crate::FigError::new(
                 crate::ErrorKind::ResponseBudget,
                 "compact nodes expansion limit reached; select a smaller node",
             ));
         }
-        ex
+        (run.ex, run.bytes)
     } else {
-        match budget.filter(|b| b.target == root) {
-            Some(b) => match expand_instances_within(tree, root, b.bytes) {
-                Some(ex) => ex,
-                None => {
+        let whole = budget.filter(|b| b.target == root);
+        match (
+            expand_within(tree, root, whole.map(|b| b.bytes), held, limits, false)?,
+            whole,
+        ) {
+            (Some(run), _) => run,
+            (None, b) => {
+                if let Some(b) = b {
                     b.used.set(b.bytes.saturating_add(1));
-                    return Ok(Json::Null);
                 }
-            },
-            None => expand_instances(tree, root),
+                return Ok(Json::Null);
+            }
         }
     };
     // Building, rendering and dropping the result all recurse once per layer.
     check_depth(root, |id| {
         tree.children.get(id).or_else(|| ex.children.get(id))
     })?;
-    let b = Builder {
+    let mut b = Builder {
         tree,
         ex,
         // Expanded matrices are relative to `root`'s own space.
         base: abs_matrix(tree, root, ""),
-        vars: variables(tree),
+        vars,
         styles,
         dev_status,
         render,
         budget,
         limits,
         copied: Cell::new(0),
+        held: Cell::new(held + expanded),
         over: OnceCell::new(),
     };
     // Explicit variable modes are inherited from ancestors above `root` too.
-    let modes = parent_id(tree, root).map_or_else(Modes::new, |p| context(tree, &b.vars, &p));
+    let modes = parent_id(tree, root).map_or_else(Modes::new, |p| b.context(&p));
     let mut document = b.node(root, None, &modes, true, None);
     if render && document["type"] == "SECTION" {
         document["_r"]["sectionFills"] = b.section_fills(root).into();
     }
-    if let Some(e) = b.over.into_inner() {
+    if let Some(e) = b.over.take() {
         return Err(e);
     }
     if budget.is_some_and(Budget::exceeded) {
@@ -426,12 +552,16 @@ fn build_within(
             .as_str()
             .filter(|m| tree.nodes.contains_key(*m) && !components.contains_key(*m))
         {
-            let meta = component_meta(tree, main);
+            let Some(meta) = b.component_meta(main) else {
+                break;
+            };
             if let Some(set) = meta["componentSetId"]
                 .as_str()
                 .filter(|set| !sets.contains_key(*set))
             {
-                let mut s = component_meta(tree, set);
+                let Some(mut s) = b.component_meta(set) else {
+                    break;
+                };
                 s.as_object_mut().map(|s| s.remove("documentationLinks"));
                 sets.insert(set.to_owned(), s);
             }
@@ -443,7 +573,12 @@ fn build_within(
             .flatten()
             .filter_map(|(_, v)| v.as_str())
         {
-            let s = to_json(tree.nodes[id]);
+            if styles.contains_key(id) {
+                continue;
+            }
+            let Some(s) = b.stored(id).map(Json::Object) else {
+                break;
+            };
             let mut meta = json!({
                 "name": s["name"],
                 "styleType": s["styleType"],
@@ -456,6 +591,9 @@ fn build_within(
             }
             styles.insert(id.to_owned(), meta);
         }
+    }
+    if let Some(e) = b.over.take() {
+        return Err(e);
     }
     let mut result = json!({
         "document": document,
@@ -476,58 +614,30 @@ fn build_within(
     Ok(result)
 }
 
-/// REST `components` / `componentSets` entry of a main component or component set.
-fn component_meta(tree: &Tree, id: &str) -> Json {
-    let n = to_json(tree.nodes[id]);
-    let description = n["description"]
-        .as_str()
-        .or(n["symbolDescription"].as_str())
-        .unwrap_or("");
-    let mut meta = json!({
-        "key": n["componentKey"],
-        "name": n["name"],
-        "description": description,
-        "remote": n["sourceLibraryKey"].is_string(),
-        "documentationLinks": [],
-    });
-    if let Some(set) = parent_id(tree, id)
-        .filter(|p| tree.nodes[p].get("isStateGroup").map(to_json) == Some(json!(true)))
-    {
-        meta["componentSetId"] = json!(set);
-    }
-    let mut evidence = json!({});
-    semantics::definitions(
-        tree,
-        id,
-        n.as_object().unwrap(),
-        meta.as_object_mut().unwrap(),
-        &mut evidence,
-    );
-    if evidence.as_object().is_some_and(|e| !e.is_empty()) {
-        meta["_figlens"] = json!({"semantics":evidence});
-    }
-    meta
-}
-
-/// Variable modes in effect at `id`: explicit modes of the node and its ancestors, inner ones winning.
-fn context(tree: &Tree, vars: &Vars, id: &str) -> Modes {
-    let mut chain = vec![id.to_owned()];
-    while let Some(p) = parent_id(tree, &chain[chain.len() - 1]) {
-        chain.push(p);
-    }
-    chain.iter().rev().fold(Modes::new(), |m, id| {
-        let map = tree.nodes[id].get("variableModeBySetMap").map(to_json);
-        with_modes(vars, map.as_ref().unwrap_or(&Json::Null), &m)
-    })
-}
-
 fn parent_id(tree: &Tree, id: &str) -> Option<String> {
     let p = tree.nodes.get(id)?.get("parentIndex")?.get("guid")?;
     crate::guid_key(p).filter(|p| tree.nodes.contains_key(p))
 }
 
-/// Figma keeps variables and their sets, local or imported from libraries, at the top of a canvas.
+/// The file's variables and their sets, for readers that build no document.
 pub(crate) fn variables(tree: &Tree) -> Vars {
+    let unlimited = Limits {
+        layer: usize::MAX,
+        held: usize::MAX,
+        ..LIMITS
+    };
+    variables_within(tree, &mut 0, unlimited).expect("nothing is over an absent limit")
+}
+
+/// Figma keeps variables and their sets, local or imported from libraries, at the top of a canvas.
+/// A build keeps them all, so they count as `held`.
+fn variables_within(
+    tree: &Tree,
+    held: &mut usize,
+    limits: Limits,
+) -> Result<Vars, crate::FigError> {
+    // Every node of the file needs them, so a smaller one would not help.
+    let over = |limit| crate::parse::exceeded("estimated memory of the file's variables", limit);
     let mut out = HashMap::<String, Vec<Json>>::new();
     for canvas in tree.children.get("0:0").into_iter().flatten() {
         for id in tree.children.get(canvas).into_iter().flatten() {
@@ -535,14 +645,20 @@ pub(crate) fn variables(tree: &Tree) -> Vars {
             if !kind.is_some_and(|t| t.starts_with("VARIABLE")) {
                 continue;
             }
+            check(&[tree.nodes[id]], *held, limits, over)?;
             let node = to_json(tree.nodes[id]);
+            let copies = 1 + usize::from(node["key"].is_string());
+            *held += copies * (size_of::<Json>() + heap_bytes(&node));
+            if *held > limits.held {
+                return Err(over(limits.held));
+            }
             if let Some(key) = node["key"].as_str() {
                 out.entry(key.to_owned()).or_default().push(node.clone());
             }
             out.entry(id.clone()).or_default().push(node);
         }
     }
-    out.into()
+    Ok(out.into())
 }
 
 /// A local guid or library key reference, as a `Vars` key.
@@ -689,6 +805,8 @@ struct Builder<'t, 'a> {
     limits: Limits,
     /// Charged to `limits.style_paints` so far.
     copied: Cell<usize>,
+    /// `heap_bytes` of the expansion, the finished layers and the fields of those being built.
+    held: Cell<usize>,
     /// The limit this build crossed; the rest of it is then left out.
     over: OnceCell<crate::FigError>,
 }
@@ -706,22 +824,98 @@ impl Builder<'_, '_> {
         if self.over.get().is_some() {
             return None;
         }
-        // Every value counts at least one byte, so an estimate cut short is over too.
-        let bytes = crate::expand::kiwi_bytes(v, &mut left.saturating_add(1));
-        if bytes > left {
+        let bytes = estimate(v, left);
+        if bytes.is_none() {
             let _ = self.over.set(error());
-            return None;
         }
-        Some(bytes)
+        bytes
     }
 
-    /// The fields of the stored node `id`; `None` past the layer limit.
+    /// Whether `values` can be converted together; false, ending the build, past a limit.
+    fn fits(&self, values: &[&kiwi_schema::Value]) -> bool {
+        if self.over.get().is_some() {
+            return false;
+        }
+        check(values, self.held.get(), self.limits, held_too_large)
+            .map_err(|e| self.over.set(e))
+            .is_ok()
+    }
+
+    /// `v` converted; `None`, ending the build, past a limit.
+    fn read(&self, v: &kiwi_schema::Value) -> Option<Json> {
+        self.fits(&[v]).then(|| to_json(v))
+    }
+
+    /// The fields of the stored node `id`; `None` past a limit.
     fn stored(&self, id: &str) -> Option<Obj> {
-        let (node, limit) = (self.tree.nodes[id], self.limits.layer);
-        self.charge(node, limit, || {
-            crate::parse::exceeded("estimated bytes of one layer", limit)
-        })?;
-        Some(object(to_json(node)))
+        self.read(self.tree.nodes[id]).map(object)
+    }
+
+    /// Variable modes in effect at `id`: explicit modes of the node and its ancestors, inner ones
+    /// winning.
+    fn context(&self, id: &str) -> Modes {
+        let mut chain = vec![id.to_owned()];
+        while let Some(p) = parent_id(self.tree, &chain[chain.len() - 1]) {
+            chain.push(p);
+        }
+        chain.iter().rev().fold(Modes::new(), |m, id| {
+            let map = self.tree.nodes[id].get("variableModeBySetMap");
+            let map = map.and_then(|map| self.read(map));
+            with_modes(&self.vars, map.as_ref().unwrap_or(&Json::Null), &m)
+        })
+    }
+
+    /// REST `components` / `componentSets` entry of a main component or component set.
+    fn component_meta(&self, id: &str) -> Option<Json> {
+        let tree = self.tree;
+        // `semantics::definitions` converts those of the set too.
+        let set = parent_id(tree, id).and_then(|p| tree.nodes[&p].get("componentPropDefs"));
+        let read: Vec<_> = [Some(tree.nodes[id]), set].into_iter().flatten().collect();
+        if !self.fits(&read) {
+            return None;
+        }
+        let n = to_json(tree.nodes[id]);
+        let description = n["description"]
+            .as_str()
+            .or(n["symbolDescription"].as_str())
+            .unwrap_or("");
+        let mut meta = json!({
+            "key": n["componentKey"],
+            "name": n["name"],
+            "description": description,
+            "remote": n["sourceLibraryKey"].is_string(),
+            "documentationLinks": [],
+        });
+        if let Some(set) = parent_id(tree, id)
+            .filter(|p| tree.nodes[p].get("isStateGroup").map(to_json) == Some(json!(true)))
+        {
+            meta["componentSetId"] = json!(set);
+        }
+        let mut evidence = json!({});
+        semantics::definitions(
+            tree,
+            id,
+            n.as_object().unwrap(),
+            meta.as_object_mut().unwrap(),
+            &mut evidence,
+        );
+        if evidence.as_object().is_some_and(|e| !e.is_empty()) {
+            meta["_figlens"] = json!({"semantics":evidence});
+        }
+        Some(meta)
+    }
+
+    /// Counts `bytes` of JSON as held; false, ending the build, past the limit.
+    fn hold(&self, bytes: usize) -> bool {
+        self.held.set(self.held.get().saturating_add(bytes));
+        if self.held.get() > self.limits.held {
+            let _ = self.over.set(held_too_large(self.limits.held));
+        }
+        self.over.get().is_none()
+    }
+
+    fn release(&self, bytes: usize) {
+        self.held.set(self.held.get().saturating_sub(bytes));
     }
 
     /// The fills of the sections that hold the stored section `id`, nearest first: `render`
@@ -733,8 +927,12 @@ impl Builder<'_, '_> {
             let Some(mut k) = self.stored(&id) else {
                 break;
             };
-            self.apply_paint_styles(&mut k, &context(self.tree, &self.vars, &id));
-            fills.push(k.remove("fillPaints").unwrap_or_default());
+            self.apply_paint_styles(&mut k, &self.context(&id));
+            let paints = k.remove("fillPaints").unwrap_or_default();
+            if !self.hold(heap_bytes(&paints)) {
+                break;
+            }
+            fills.push(paints);
             at = parent_id(self.tree, &id);
         }
         fills
@@ -780,8 +978,8 @@ impl Builder<'_, '_> {
             "letterSpacing",
             "lineHeight",
         ] {
-            if let Some(v) = style.get(f) {
-                k.insert(f.into(), scaled(f, to_json(v), scale));
+            if let Some(v) = style.get(f).and_then(|v| self.read(v)) {
+                k.insert(f.into(), scaled(f, v, scale));
             }
         }
     }
@@ -845,12 +1043,7 @@ impl Builder<'_, '_> {
         let paints = self.tree.nodes[id].get("fillPaints")?;
         let (copied, limit) = (self.copied.get(), self.limits.style_paints);
         let bytes = self.charge(paints, limit - copied, || {
-            crate::FigError::new(
-                crate::ErrorKind::ParseBudget,
-                format!(
-                    "parse budget exceeded: estimated bytes copied from linked color styles (limit {limit}); select a smaller node, or report this limit for review"
-                ),
-            )
+            too_large("estimated bytes copied from linked color styles", limit)
         })?;
         self.copied.set(copied + bytes);
         let mut paints = to_json(paints);
@@ -901,6 +1094,8 @@ impl Builder<'_, '_> {
             .cloned()
             .unwrap_or_default();
         let mut table = Obj::new();
+        // The finished node is counted whole, so the rows count here only while it is built.
+        let mut rows = 0;
         // Each row starts from the node; its text data, with every row, is not read there.
         let mut base = k.clone();
         base.remove("textData");
@@ -920,7 +1115,10 @@ impl Builder<'_, '_> {
                 .map(str::to_owned);
             if let Some(id) = &style {
                 merged.remove("fontVariations");
-                for (f, v) in object(to_json(self.tree.nodes[id.as_str()])) {
+                let Some(style) = self.stored(id) else {
+                    return;
+                };
+                for (f, v) in style {
                     if !override_fields(&f).is_empty() {
                         set.extend(override_fields(&f));
                         let v = scaled(&f, v, scale);
@@ -949,8 +1147,14 @@ impl Builder<'_, '_> {
             if let Some(id) = style {
                 entry.insert("inheritTextStyleId".into(), json!(id));
             }
+            let bytes = object_bytes(&entry);
+            rows += bytes;
+            if !self.hold(bytes) {
+                return;
+            }
             table.insert(sid.to_string(), Json::Object(entry));
         }
+        self.release(rows);
         let lines = td["lines"].as_array().cloned().unwrap_or_default();
         let line_type = |l: &Json| match l["lineType"].as_str() {
             Some("ORDERED_LIST") => json!("ORDERED"),
@@ -1024,7 +1228,8 @@ impl Builder<'_, '_> {
         let mut kiwi = kiwi;
         let modes = with_modes(&self.vars, at(&kiwi, "variableModeBySetMap"), modes);
         self.apply_paint_styles(&mut kiwi, &modes);
-        if self.over.get().is_some() {
+        let own_fields = object_bytes(&kiwi);
+        if !self.hold(own_fields) {
             return Json::Null;
         }
         // A direct node's cached colors are already resolved in its own context; inside an
@@ -1051,7 +1256,12 @@ impl Builder<'_, '_> {
             .is_none()
             .then(|| parent_id(self.tree, id))
             .flatten()
-            .map(|p| object(to_json(self.tree.nodes[&p])));
+            .and_then(|p| self.stored(&p));
+        // Kept until the node is finished, like its own fields.
+        let parent_fields = root_parent.as_ref().map_or(0, object_bytes);
+        if !self.hold(parent_fields) {
+            return Json::Null;
+        }
         if !matches!(kind.as_str(), "DOCUMENT" | "CANVAS" | "SECTION") {
             // A selected stored root still has a parent; don't alter the legacy sizing path.
             let placement = self.ex.nodes.get(id).map_or(&kiwi, |e| &e.props);
@@ -1100,6 +1310,9 @@ impl Builder<'_, '_> {
             list.sort_by_cached_key(|a| variable_order(a["id"].as_str().unwrap_or("")));
         }
         if let Some(main) = out.get("componentId").and_then(Json::as_str) {
+            if !self.fits(&PropDefs::stored(self.tree, main)) {
+                return Json::Null;
+            }
             let props = PropDefs::read(self.tree, main).map_or_else(Obj::new, |d| {
                 d.resolve(at(&kiwi, "componentPropAssignments"))
             });
@@ -1114,7 +1327,10 @@ impl Builder<'_, '_> {
         let mut styles = self.style_refs(&kiwi);
         // A text style's own font-size and weight bindings show on the nodes that use it.
         if let Some(style) = styles.get("text").and_then(Json::as_str) {
-            let style_bound = bound_variables(&object(to_json(self.tree.nodes[style])));
+            let Some(style) = self.stored(style) else {
+                return Json::Null;
+            };
+            let style_bound = bound_variables(&style);
             let bound = out
                 .entry("boundVariables")
                 .or_insert_with(|| json!({}))
@@ -1169,6 +1385,9 @@ impl Builder<'_, '_> {
         }
         out.insert("_r".into(), render_input(&kiwi, matrix));
         let mut node = Json::Object(out);
+        if !self.hold(size_of::<Json>() + heap_bytes(&node)) {
+            return Json::Null;
+        }
         let shown = rendered
             && node["visible"] != json!(false)
             && kiwi.get("opacity").and_then(Json::as_f64) != Some(0.0);
@@ -1259,8 +1478,10 @@ impl Builder<'_, '_> {
             }
         }
         if !self.render {
-            node.as_object_mut().map(|o| o.remove("_r"));
+            let input = node.as_object_mut().and_then(|o| o.remove("_r"));
+            self.release(input.as_ref().map_or(0, heap_bytes));
         }
+        self.release(own_fields + parent_fields);
         node
     }
 }
@@ -1400,6 +1621,20 @@ impl PropDefs {
             set: parent_id(tree, main)
                 .map_or(Json::Null, |p| field(tree.nodes[&p], "componentPropDefs")),
         })
+    }
+
+    /// What `read` converts, as stored.
+    fn stored<'a>(tree: &'a Tree, main: &str) -> Vec<&'a kiwi_schema::Value<'a>> {
+        let set = parent_id(tree, main);
+        let own = tree.nodes.get(main);
+        [
+            own.and_then(|n| n.get("componentPropDefs")),
+            own.and_then(|n| n.get("variantPropSpecs")),
+            set.and_then(|p| tree.nodes[&p].get("componentPropDefs")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// `crate::expand::kiwi_bytes` of what `read` converts, estimated without converting it.
@@ -3012,6 +3247,7 @@ mod tests {
             budget: None,
             limits: LIMITS,
             copied: Cell::new(0),
+            held: Cell::new(0),
             over: OnceCell::new(),
         };
         let mut k = obj(json!({ "styleIdForFill": { "guid": { "sessionID": 9, "localID": 1 } } }));
@@ -3145,6 +3381,648 @@ mod tests {
             let (kind, text) = error(root, render, limits(enough - 1)).unwrap();
             assert_eq!(kind, crate::ErrorKind::ParseBudget);
             assert!(text.contains("one layer"), "{text}");
+        }
+    }
+
+    type Changes = Vec<(String, kiwi_schema::Value<'static>)>;
+
+    fn stored(
+        fields: Vec<(&'static str, kiwi_schema::Value<'static>)>,
+    ) -> kiwi_schema::Value<'static> {
+        kiwi_schema::Value::Object("Test", fields.into_iter().collect())
+    }
+
+    /// A `kind` node `id` with `more` fields, and its place under `parent`.
+    fn change(
+        kind: &'static str,
+        more: Vec<(&'static str, kiwi_schema::Value<'static>)>,
+    ) -> kiwi_schema::Value<'static> {
+        let mut fields = vec![("type", kiwi_schema::Value::Enum("NodeType", kind))];
+        fields.extend(more);
+        stored(fields)
+    }
+
+    fn local(l: u32) -> kiwi_schema::Value<'static> {
+        use kiwi_schema::Value as K;
+        stored(vec![("sessionID", K::UInt(1)), ("localID", K::UInt(l))])
+    }
+
+    fn instance(main: u32) -> kiwi_schema::Value<'static> {
+        change(
+            "INSTANCE",
+            vec![("symbolData", stored(vec![("symbolID", local(main))]))],
+        )
+    }
+
+    fn with_tree<T>(
+        changes: &Changes,
+        children: &[(&str, Vec<String>)],
+        read: impl FnOnce(&Tree) -> T,
+    ) -> T {
+        read(&Tree {
+            nodes: changes
+                .iter()
+                .map(|(id, n)| (id.clone(), n))
+                .collect::<HashMap<_, _>>()
+                .into(),
+            children: children
+                .iter()
+                .map(|(id, c)| (id.to_string(), c.clone()))
+                .collect(),
+            blobs: Vec::new().into(),
+        })
+    }
+
+    /// The least `held` limit `root` builds under.
+    fn held_by(tree: &Tree, root: &str, render: bool) -> usize {
+        let fits = |held| match build_within(tree, root, render, None, Limits { held, ..LIMITS }) {
+            Ok(_) => true,
+            Err(e) => {
+                assert_eq!(e.kind(), crate::ErrorKind::ParseBudget);
+                assert!(
+                    e.to_string().contains("memory of the selected layers"),
+                    "{e}"
+                );
+                false
+            }
+        };
+        let (mut low, mut high) = (0, 1 << 24);
+        assert!(fits(high));
+        while low < high {
+            let middle = (low + high) / 2;
+            if fits(middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        high
+    }
+
+    #[test]
+    fn a_build_counts_what_all_its_layers_and_instances_hold() {
+        use kiwi_schema::Value as K;
+        const SIZE: usize = 100_000;
+        let long = || K::String("n".repeat(SIZE));
+        // REST output has no `unread`; `name` is in it.
+        let changes: Changes = vec![
+            ("1:1".into(), change("FRAME", vec![])),
+            ("1:2".into(), change("FRAME", vec![("name", long())])),
+            ("1:3".into(), change("FRAME", vec![("name", long())])),
+            ("2:1".into(), change("FRAME", vec![])),
+            ("2:2".into(), change("FRAME", vec![("unread", long())])),
+            ("2:3".into(), change("FRAME", vec![("unread", long())])),
+            ("3:1".into(), change("FRAME", vec![("unread", long())])),
+            ("3:2".into(), change("FRAME", vec![("unread", long())])),
+            ("4:1".into(), change("FRAME", vec![])),
+            ("4:2".into(), instance(5)),
+            ("4:3".into(), instance(5)),
+            ("4:4".into(), instance(5)),
+            ("1:5".into(), change("SYMBOL", vec![])),
+            (
+                "1:6".into(),
+                change(
+                    "RECTANGLE",
+                    vec![("fillPaints", K::Array(vec![stored(vec![]); 100]))],
+                ),
+            ),
+        ];
+        let kids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let children = [
+            ("1:1", kids(&["1:2", "1:3"])),
+            ("2:1", kids(&["2:2", "2:3"])),
+            ("3:1", kids(&["3:2"])),
+            ("4:1", kids(&["4:2", "4:3", "4:4"])),
+            ("1:5", kids(&["1:6"])),
+        ];
+        with_tree(&changes, &children, |tree| {
+            // Finished layers add up, on top of the stored fields of the one being built.
+            let output = held_by(tree, "1:1", false);
+            assert!(
+                (2 * SIZE..3 * SIZE + SIZE / 2).contains(&output),
+                "{output}"
+            );
+            // Stored fields that are not output count until their layer is finished...
+            let siblings = held_by(tree, "2:1", false);
+            assert!((SIZE..SIZE + SIZE / 2).contains(&siblings), "{siblings}");
+            // ...so those of nested layers count together.
+            let nested = held_by(tree, "3:1", false);
+            assert!(
+                (2 * SIZE..2 * SIZE + SIZE / 2).contains(&nested),
+                "{nested}"
+            );
+            // Every instance holds its own copy of what the component stores once.
+            let doc = build(tree, "4:1", false, None).unwrap();
+            let copy = heap_bytes(&doc["document"]["children"][0]["children"][0]);
+            let (one, three) = (held_by(tree, "4:2", false), held_by(tree, "4:1", false));
+            assert!(
+                copy > 50_000 && three > one + 2 * copy,
+                "{one} {three} {copy}"
+            );
+            // The renderer's input stays in the document it draws.
+            let drawn = build(tree, "4:1", true, None).unwrap();
+            let input = heap_bytes(&drawn["document"]["children"][0]["children"][0]["_r"]);
+            let rendered = held_by(tree, "4:1", true);
+            assert!(
+                input > 0 && rendered > three + input,
+                "{rendered} {three} {input}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_build_counts_the_fields_the_expansion_and_the_text_rows_it_holds() {
+        use kiwi_schema::Value as K;
+        const SIZE: usize = 100_000;
+        let long = || K::String("n".repeat(SIZE));
+        let empty = || K::Array(vec![stored(vec![]); 1000]);
+        let row = |l| {
+            stored(vec![
+                ("styleID", K::UInt(l)),
+                ("fontName", stored(vec![("family", long())])),
+            ])
+        };
+        let text = stored(vec![
+            ("characters", K::String("ab".into())),
+            ("characterStyleIDs", K::Array(vec![K::UInt(1), K::UInt(2)])),
+            ("styleOverrideTable", K::Array(vec![row(1), row(2)])),
+        ]);
+        let over = stored(vec![
+            (
+                "guidPath",
+                stored(vec![("guids", K::Array(vec![local(6)]))]),
+            ),
+            ("fillPaints", empty()),
+        ]);
+        let data = stored(vec![
+            ("symbolID", local(5)),
+            ("symbolOverrides", K::Array(vec![over])),
+        ]);
+        let changes: Changes = vec![
+            ("1:1".into(), change("FRAME", vec![("name", long())])),
+            ("1:2".into(), change("FRAME", vec![("unread", empty())])),
+            ("1:3".into(), change("TEXT", vec![("textData", text)])),
+            ("1:4".into(), change("INSTANCE", vec![("symbolData", data)])),
+            ("4:1".into(), change("FRAME", vec![])),
+            ("4:2".into(), instance(5)),
+            ("4:3".into(), instance(5)),
+            ("4:4".into(), instance(5)),
+            ("1:5".into(), change("SYMBOL", vec![])),
+            ("1:6".into(), change("RECTANGLE", vec![("name", long())])),
+        ];
+        let kids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let children = [
+            ("4:1", kids(&["4:2", "4:3", "4:4"])),
+            ("1:5", kids(&["1:6"])),
+        ];
+        with_tree(&changes, &children, |tree| {
+            // A lone layer: its fields and its output.
+            assert!(held_by(tree, "1:1", false) > 2 * SIZE);
+            // Empty objects are measured before the layer is converted.
+            assert!(held_by(tree, "1:2", false) > 1000 * 600);
+            // Two rows, in the stored fields, the renderer's input and the finished table.
+            let text = held_by(tree, "1:3", false);
+            assert!((6 * SIZE..7 * SIZE).contains(&text), "{text}");
+            // The expansion stays beside the document built from it.
+            let bounds = || Bounds {
+                work: LIMITS.expand_work,
+                bytes: LIMITS.expand_bytes,
+                depth: crate::expand::MAX_DEPTH,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(3600),
+                stop: None,
+            };
+            let expanded =
+                |root| expand_instances_held(tree, root, None, usize::MAX, false, bounds()).bytes;
+            let doc = heap_bytes(&build(tree, "4:1", true, None).unwrap()["document"]);
+            let (ex, held) = (expanded("4:1"), held_by(tree, "4:1", true));
+            assert!(ex > 3 * SIZE && held > doc + ex, "{held} {doc} {ex}");
+            // An override is the instance's own copy.
+            assert!(expanded("1:4") > expanded("4:2") + 1000 * size_of::<Json>());
+        });
+    }
+
+    #[test]
+    fn a_build_counts_the_overrides_the_variables_and_the_surroundings_it_keeps() {
+        use kiwi_schema::Value as K;
+        const SIZE: usize = 100_000;
+        let long = || K::String("n".repeat(SIZE));
+        let paints = || K::Array(vec![stored(vec![("name", long())])]);
+        let under = |parent| ("parentIndex", stored(vec![("guid", local(parent))]));
+        // An override of a layer that does not exist, so that no expanded node carries it.
+        let over = stored(vec![
+            (
+                "guidPath",
+                stored(vec![("guids", K::Array(vec![local(99)]))]),
+            ),
+            ("fillPaints", paints()),
+        ]);
+        let data = stored(vec![
+            ("symbolID", local(21)),
+            ("symbolOverrides", K::Array(vec![over])),
+        ]);
+        let set = |key: Vec<(&'static str, K<'static>)>| {
+            let mut fields = vec![("unread", long())];
+            fields.extend(key);
+            change("VARIABLE", fields)
+        };
+        // A text set by a property, and an instance that assigns one.
+        let property = || {
+            let text = K::Enum("Field", "TEXT_DATA");
+            let property = stored(vec![("defID", local(9)), ("componentPropNodeField", text)]);
+            ("componentPropRefs", K::Array(vec![property]))
+        };
+        let assigned = |main| {
+            let fields = vec![
+                ("symbolData", stored(vec![("symbolID", local(main))])),
+                ("componentPropAssignments", K::Array(vec![stored(vec![])])),
+            ];
+            change("INSTANCE", fields)
+        };
+        let changes = |variables: Vec<K<'static>>| -> Changes {
+            let mut all: Changes = vec![
+                ("0:0".into(), change("DOCUMENT", vec![])),
+                ("0:1".into(), change("CANVAS", vec![])),
+                ("1:1".into(), change("FRAME", vec![])),
+                ("1:2".into(), change("FRAME", vec![("unread", long())])),
+                ("1:3".into(), change("FRAME", vec![under(2)])),
+                (
+                    "1:4".into(),
+                    change("SECTION", vec![("fillPaints", paints())]),
+                ),
+                (
+                    "1:5".into(),
+                    change("SECTION", vec![under(4), ("fillPaints", paints())]),
+                ),
+                ("1:6".into(), change("SECTION", vec![under(5)])),
+                (
+                    "1:20".into(),
+                    change("INSTANCE", vec![("symbolData", data.clone())]),
+                ),
+                (
+                    "1:7".into(),
+                    change("FRAME", vec![under(2), ("name", long())]),
+                ),
+                ("1:21".into(), change("SYMBOL", vec![])),
+                ("1:22".into(), instance(23)),
+                ("1:23".into(), change("SYMBOL", vec![])),
+                ("1:24".into(), instance(25)),
+                ("1:25".into(), change("SYMBOL", vec![])),
+                ("1:26".into(), change("RECTANGLE", vec![])),
+                ("1:30".into(), instance(31)),
+                ("1:36".into(), assigned(31)),
+                ("1:31".into(), change("SYMBOL", vec![])),
+                ("1:37".into(), instance(38)),
+                ("1:38".into(), change("SYMBOL", vec![])),
+                ("1:39".into(), instance(40)),
+                ("1:40".into(), change("SYMBOL", vec![])),
+                (
+                    "1:32".into(),
+                    change("TEXT", vec![("textData", long()), property()]),
+                ),
+                ("1:41".into(), assigned(42)),
+                ("1:42".into(), change("SYMBOL", vec![])),
+                ("1:43".into(), change("TEXT", vec![("textData", long())])),
+                ("1:33".into(), instance(34)),
+                ("1:34".into(), change("SYMBOL", vec![])),
+                (
+                    "1:35".into(),
+                    change("FRAME", vec![("gridRowSpan", long())]),
+                ),
+            ];
+            let id = |i| format!("2:{i}");
+            all.extend(variables.into_iter().enumerate().map(|(i, v)| (id(i), v)));
+            all
+        };
+        let kids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let children = |variables: &[&str]| {
+            [
+                ("0:0", kids(&["0:1"])),
+                ("0:1", kids(variables)),
+                ("1:21", kids(&["1:22"])),
+                ("1:23", kids(&["1:24"])),
+                ("1:25", kids(&["1:26"])),
+                ("1:31", kids(&["1:32"])),
+                ("1:42", kids(&["1:43"])),
+                ("1:38", kids(&["1:30"])),
+                ("1:40", kids(&["1:36"])),
+                ("1:34", kids(&["1:35"])),
+            ]
+        };
+        with_tree(&changes(vec![]), &children(&[]), |tree| {
+            // The selected layer's parent stays until the layer is finished.
+            assert!(held_by(tree, "1:7", false) > 3 * SIZE);
+            // The fills of the sections around an exported one stay in its document.
+            let around = held_by(tree, "1:6", true);
+            assert!((2 * SIZE..3 * SIZE).contains(&around), "{around}");
+            // Each nested instance keeps its own copy of the outer overrides, and one more is
+            // refused when the most it could take does not fit.
+            let limits = |held| Limits { held, ..LIMITS };
+            let run = |held| expand_within(tree, "1:20", None, 0, limits(held), false);
+            let most = SIZE * HEAP_PER_BYTE;
+            assert!(run(2 * SIZE + most).is_err() && run(3 * SIZE + most).is_ok());
+            // The component's own text is not copied unless a property is assigned to it.
+            assert!(expand_within(tree, "1:30", None, 0, limits(SIZE), false).is_ok());
+            // With one the text counts, whether or not the assignment turns out to set it.
+            assert!(expand_within(tree, "1:36", None, 0, limits(SIZE), false).is_err());
+            assert!(expand_within(tree, "1:41", None, 0, limits(SIZE), false).is_ok());
+            // It is not charged either, except in a search or diff, which set no such limit.
+            let bounds = || Bounds {
+                work: LIMITS.expand_work,
+                bytes: SIZE * 3 / 2,
+                depth: crate::expand::MAX_DEPTH,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(3600),
+                stop: None,
+            };
+            let stop = |held| expand_instances_held(tree, "1:30", None, held, false, bounds()).stop;
+            assert_eq!(
+                (stop(LIMITS.held), stop(usize::MAX)),
+                (None, Some(Stop::Bytes))
+            );
+            // Nor for an instance inside another one.
+            assert!(expand_within(tree, "1:37", None, 0, limits(SIZE), false).is_ok());
+            assert!(expand_within(tree, "1:39", None, 0, limits(SIZE), false).is_err());
+            // What a layer copies is measured first too.
+            assert!(expand_within(tree, "1:33", None, 0, limits(2 * SIZE), false).is_err());
+            // Only the expanded nodes are left once it is done.
+            assert!(run(1 << 24).unwrap().unwrap().1 < SIZE);
+        });
+        // A variable with a library key is kept under its id and its key.
+        let keyed = vec![set(vec![]), set(vec![("key", K::String("k".into()))])];
+        with_tree(&changes(keyed), &children(&["2:0", "2:1"]), |tree| {
+            let limits = |held| Limits { held, ..LIMITS };
+            let run = |root, held| build_within(tree, root, false, None, limits(held));
+            let over = "memory of the file's variables";
+            let few = run("1:1", 3 * SIZE).unwrap_err().to_string();
+            assert!(
+                few.contains(over) && few.contains("smaller local copy"),
+                "{few}"
+            );
+            assert!(run("1:1", 4 * SIZE).is_ok());
+            // What the rest of the build holds comes on top.
+            let more = run("1:3", 4 * SIZE).unwrap_err().to_string();
+            assert!(more.contains("memory of the selected layers"), "{more}");
+        });
+        // So do the file's annotation categories.
+        let categories = K::Array(vec![stored(vec![("unread", long())])]);
+        let mut listed = changes(vec![]);
+        listed[0].1 = change("DOCUMENT", vec![("annotationCategories", categories)]);
+        with_tree(&listed, &children(&[]), |tree| {
+            assert!(held_by(tree, "1:3", false) > 2 * SIZE);
+        });
+        // So does the expansion.
+        with_tree(&changes(vec![]), &children(&[]), |tree| {
+            let run = |held| expand_within(tree, "1:20", None, held, LIMITS, false);
+            assert!(run(0).is_ok() && run(LIMITS.held - SIZE).is_err());
+        });
+    }
+
+    #[test]
+    fn every_stored_node_a_build_reads_is_measured_first() {
+        use kiwi_schema::Value as K;
+        const SIZE: usize = 10_000;
+        let long = || ("unread", K::String("n".repeat(SIZE)));
+        // Under the limit alone, over it with another one.
+        let most = || ("unread", K::String("n".repeat(SIZE * 6 / 10)));
+        let under = |parent| ("parentIndex", stored(vec![("guid", local(parent))]));
+        let link = |style| stored(vec![("guid", local(style))]);
+        let row = stored(vec![("styleID", K::UInt(1)), ("styleIdForText", link(9))]);
+        let ranged = stored(vec![
+            ("characters", K::String("a".into())),
+            ("characterStyleIDs", K::Array(vec![K::UInt(1)])),
+            ("styleOverrideTable", K::Array(vec![row])),
+        ]);
+        let modes = stored(vec![("entries", K::Array(vec![stored(vec![long()])]))]);
+        let changes: Changes = vec![
+            ("1:1".into(), change("FRAME", vec![under(2)])),
+            ("1:2".into(), change("FRAME", vec![long()])),
+            ("1:3".into(), instance(4)),
+            ("1:4".into(), change("SYMBOL", vec![long()])),
+            ("1:5".into(), change("FRAME", vec![under(6)])),
+            ("1:6".into(), change("FRAME", vec![under(7)])),
+            (
+                "1:7".into(),
+                change("FRAME", vec![("variableModeBySetMap", modes)]),
+            ),
+            ("1:8".into(), change("TEXT", vec![("textData", ranged)])),
+            ("1:9".into(), change("TEXT", vec![long()])),
+            (
+                "1:10".into(),
+                change("RECTANGLE", vec![("styleIdForEffect", link(9))]),
+            ),
+            ("1:11".into(), instance(12)),
+            ("1:12".into(), change("SYMBOL", vec![under(13)])),
+            (
+                "1:13".into(),
+                change("FRAME", vec![("isStateGroup", K::Bool(true)), long()]),
+            ),
+            (
+                "1:14".into(),
+                change("TEXT", vec![("styleIdForText", link(9))]),
+            ),
+            ("1:15".into(), change("SYMBOL", vec![under(13)])),
+            ("1:16".into(), change("SECTION", vec![under(17)])),
+            ("1:17".into(), change("SECTION", vec![under(18)])),
+            ("1:18".into(), change("SECTION", vec![long()])),
+            ("1:19".into(), instance(20)),
+            ("1:20".into(), change("SYMBOL", vec![under(21)])),
+            (
+                "1:21".into(),
+                change("FRAME", vec![("isStateGroup", K::Bool(true)), under(22)]),
+            ),
+            (
+                "1:22".into(),
+                change("FRAME", vec![("componentPropDefs", long().1)]),
+            ),
+            ("1:23".into(), instance(24)),
+            ("1:24".into(), change("SYMBOL", vec![under(25)])),
+            ("1:25".into(), change("FRAME", vec![long()])),
+            ("1:26".into(), instance(27)),
+            ("1:27".into(), change("SYMBOL", vec![under(28), most()])),
+            (
+                "1:28".into(),
+                change("FRAME", vec![("componentPropDefs", most().1)]),
+            ),
+        ];
+        let refused = |changes: &Changes, children: &[(&str, Vec<String>)], root: &str| {
+            with_tree(changes, children, |tree| {
+                let render = root == "1:16";
+                assert!(build(tree, root, render, None).is_ok(), "{root}");
+                let limits = Limits {
+                    layer: SIZE,
+                    ..LIMITS
+                };
+                let e = build_within(tree, root, render, None, limits).unwrap_err();
+                assert!(e.to_string().contains("one layer (limit 10000)"), "{e}");
+            });
+        };
+        // The parent, the main component, an outer ancestor's modes, a range's text style, a
+        // style's name, a component set, a text's style, a component's set, an outer section,
+        // a set's parent and a component together with its set.
+        for root in [
+            "1:1", "1:3", "1:5", "1:8", "1:10", "1:11", "1:14", "1:15", "1:16", "1:19", "1:26",
+        ] {
+            refused(&changes, &[], root);
+        }
+        // A frame that only holds the component is not read.
+        with_tree(&changes, &[], |tree| {
+            let limits = Limits {
+                layer: SIZE,
+                ..LIMITS
+            };
+            assert!(build_within(tree, "1:23", false, None, limits).is_ok());
+        });
+        let plain = || ("1:1".to_owned(), change("FRAME", vec![]));
+        let variable = vec![
+            plain(),
+            ("0:1".into(), change("CANVAS", vec![])),
+            ("2:1".into(), change("VARIABLE", vec![long()])),
+        ];
+        let children = [("0:0", vec!["0:1".into()]), ("0:1", vec!["2:1".into()])];
+        refused(&variable, &children, "1:1");
+        let categories = K::Array(vec![stored(vec![long()])]);
+        let document = change("DOCUMENT", vec![("annotationCategories", categories)]);
+        refused(&vec![plain(), ("0:0".into(), document)], &[], "1:1");
+    }
+
+    #[test]
+    fn compare_expands_instances_with_stored_children_within_the_limits() {
+        let changes: Changes = vec![
+            ("1:1".into(), instance(2)),
+            ("1:2".into(), change("SYMBOL", vec![])),
+            ("1:3".into(), change("RECTANGLE", vec![])),
+            ("1:4".into(), change("RECTANGLE", vec![])),
+        ];
+        let children = [("1:1", vec!["1:4".into()]), ("1:2", vec!["1:3".into()])];
+        with_tree(&changes, &children, |tree| {
+            let run = |over_stored, held| {
+                let limits = Limits { held, ..LIMITS };
+                expand_within(tree, "1:1", None, 0, limits, over_stored)
+            };
+            assert!(run(false, 0).unwrap().unwrap().0.nodes.is_empty());
+            assert!(run(true, 0).is_err());
+            let every = expand_every(tree, "1:1").unwrap().nodes;
+            assert_eq!(every.keys().collect::<Vec<_>>(), ["I1:1;1:3"]);
+        });
+        // A chain deeper than any output, hidden from REST output by the stored child.
+        let depth = crate::expand::MAX_DEPTH as u32 + 10;
+        let mut changes: Changes = vec![("1:1".into(), instance(2))];
+        let mut children = vec![("1:1".to_owned(), vec!["1:4".to_owned()])];
+        changes.push(("1:4".into(), change("RECTANGLE", vec![])));
+        for i in 0..depth {
+            let (main, inner) = (2 + 10 * i, 3 + 10 * i);
+            changes.push((format!("1:{main}"), change("SYMBOL", vec![])));
+            changes.push((format!("1:{inner}"), instance(main + 10)));
+            children.push((format!("1:{main}"), vec![format!("1:{inner}")]));
+        }
+        let children: Vec<_> = children.iter().map(|(p, c)| (&p[..], c.clone())).collect();
+        with_tree(&changes, &children, |tree| {
+            let every = expand_every(tree, "1:1").unwrap().nodes;
+            assert_eq!(every.len(), crate::expand::MAX_DEPTH + 1);
+        });
+    }
+
+    #[test]
+    fn the_paths_nested_overrides_are_copied_under_are_measured_first() {
+        use kiwi_schema::Value as K;
+        // Every nested override is kept under the ids of all instances around it.
+        let id = |i: u32| 4_000_000_000 + i;
+        let (depth, count) = (100, 2000);
+        let mut changes: Changes = vec![("1:1".into(), instance(id(0)))];
+        let mut children = Vec::new();
+        for i in 0..depth {
+            let (main, inner) = (id(2 * i), id(2 * i + 1));
+            changes.push((format!("1:{main}"), change("SYMBOL", vec![])));
+            let overrides = if i + 1 == depth { count } else { 0 };
+            let list = (0..overrides).map(|n| {
+                let path = stored(vec![("guids", K::Array(vec![local(n)]))]);
+                stored(vec![("guidPath", path), ("visible", K::Bool(true))])
+            });
+            let data = stored(vec![
+                ("symbolID", local(id(2 * i + 2))),
+                ("symbolOverrides", K::Array(list.collect())),
+            ]);
+            changes.push((
+                format!("1:{inner}"),
+                change("INSTANCE", vec![("symbolData", data)]),
+            ));
+            children.push((format!("1:{main}"), vec![format!("1:{inner}")]));
+        }
+        changes.push((format!("1:{}", id(2 * depth)), change("SYMBOL", vec![])));
+        let children: Vec<_> = children.iter().map(|(p, c)| (&p[..], c.clone())).collect();
+        with_tree(&changes, &children, |tree| {
+            let run = |held| {
+                let limits = Limits { held, ..LIMITS };
+                expand_within(tree, "1:1", None, 0, limits, false).is_ok()
+            };
+            // The paths alone take 100 ids of 13 bytes, 2,000 times. They are plain strings, so
+            // they count about as large as they are.
+            assert!(!run(13 << 20) && run(20 << 20));
+        });
+    }
+
+    #[test]
+    fn an_expansion_stops_at_its_limits() {
+        // 60 components, each holding two instances of the next: 2^60 layers.
+        let mut changes: Changes = vec![("1:1".into(), instance(100))];
+        let mut children = Vec::new();
+        let ids: Vec<String> = (100..160).map(|c| format!("1:{c}")).collect();
+        for (i, id) in ids.iter().enumerate() {
+            changes.push((id.clone(), change("SYMBOL", vec![])));
+            if i + 1 < ids.len() {
+                let kids = [format!("{}:1", 100 + i), format!("{}:2", 100 + i)];
+                for kid in &kids {
+                    changes.push((kid.clone(), instance(101 + i as u32)));
+                }
+                children.push((id.as_str(), kids.to_vec()));
+            }
+        }
+        with_tree(&changes, &children, |tree| {
+            for (limits, kind) in [
+                (
+                    Limits {
+                        held: 1 << 20,
+                        // Far more than the refusal takes.
+                        expand_work: 1_000_000,
+                        ..LIMITS
+                    },
+                    "memory of the selected layers (limit 1048576)",
+                ),
+                (
+                    Limits {
+                        expand_work: 10_000,
+                        ..LIMITS
+                    },
+                    "steps expanding instances (limit 10000)",
+                ),
+                (
+                    Limits {
+                        expand_bytes: 1 << 20,
+                        ..LIMITS
+                    },
+                    "copied while expanding instances (limit 1048576)",
+                ),
+            ] {
+                let e = build_within(tree, "1:1", false, None, limits).unwrap_err();
+                assert_eq!(e.kind(), crate::ErrorKind::ParseBudget);
+                assert!(e.to_string().contains(kind), "{e}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_layer_is_measured_wherever_its_json_could_pass_the_limit() {
+        use kiwi_schema::Value as K;
+        for v in [
+            K::Array(vec![stored(vec![]); 1000]),
+            K::Array(vec![stored(vec![("a", K::UInt(1))]); 1000]),
+            K::Array(vec![K::UInt(1); 1000]),
+            K::String("a".repeat(1000)),
+            K::Bytes(vec![0; 1000]),
+        ] {
+            let bytes = crate::expand::kiwi_bytes(&v, &mut usize::MAX.clone());
+            let heap = kiwi_heap_bytes(&v);
+            assert!(heap <= bytes * HEAP_PER_BYTE, "{heap} {bytes}");
+            assert!(heap >= heap_bytes(&to_json(&v)), "{v:?}");
         }
     }
 
