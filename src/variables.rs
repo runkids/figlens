@@ -172,9 +172,10 @@ fn resolve(
             held += listed_bytes(&collection);
             collections.push(collection);
         }
-        // Once for each reference: the key of the set can be long, and many variables name it.
-        if sets.insert(set)
-            && let (Some(set), Some(id)) = (set_id(vars, set), collection_id)
+        // Once for each set named: its key can be long, and many variables name it.
+        if let (Some(named), Some(id)) = (ref_id(set), collection_id)
+            && sets.insert((named, id.clone()))
+            && let Some(set) = set_id(vars, set)
         {
             listed.entry(set).or_insert(id);
         }
@@ -225,11 +226,15 @@ fn extensions(
             let direct = listed.get(&chain[0]).cloned();
             let direct = direct.or_else(|| collection_id(parent));
             let entry = json!({ "id": id, "name": set["name"], "parentCollectionId": direct });
-            held += id.len() + listed_bytes(&entry);
+            // Copies of one set have one id, and only the last is kept.
+            let id_bytes = id.len();
+            held += id_bytes + listed_bytes(&entry);
+            if let Some(replaced) = out.insert(id, entry) {
+                held -= id_bytes + listed_bytes(&replaced);
+            }
             if held > limits.held {
                 return Err(listing_held_too_large(limits.held));
             }
-            out.insert(id, entry);
         }
     }
     Ok(out.into_values().collect())
@@ -857,6 +862,20 @@ mod tests {
             let few = whole(tree, 12 * SIZE).unwrap_err().to_string();
             assert!(few.contains("memory of the listed variables"), "{few}");
             assert!(whole(tree, 14 * SIZE).is_ok());
+        });
+        // Copies of one extending set are listed once, so they count once.
+        let mut copies = nodes[..2].to_vec();
+        copies.extend((3..13).map(|l| {
+            let of = object(vec![("guid", local(1))]);
+            let mut fields = keyed("7:7");
+            fields[0].1 = text("copy");
+            fields.push(("backingVariableSetId", of));
+            node("VARIABLE_SET", l, fields)
+        }));
+        with_page(&copies, |tree| {
+            let found = whole(tree, 6 * SIZE).unwrap();
+            let listed = &found["_figlens"]["extendedCollections"];
+            assert_eq!(listed.as_array().unwrap().len(), 1);
         });
         // A control character is six bytes in the output.
         let escaped = text(&"\u{1}".repeat(SIZE));
