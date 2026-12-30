@@ -1141,7 +1141,12 @@ fn svg_exports_directly_through_cli_and_mcp() {
     let svg = std::fs::read_to_string(&out).unwrap();
     assert!(svg.starts_with("<svg "));
     assert!(svg.contains("viewBox=\"0 0 16 8\""));
-    let parsed = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
+    let parsed = resvg::usvg::Tree::from_str(
+        &svg,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .unwrap();
     assert_eq!(parsed.size().width(), 16.0);
     assert_eq!(parsed.size().height(), 8.0);
     let reply = call_tool(

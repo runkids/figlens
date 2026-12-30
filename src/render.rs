@@ -1899,7 +1899,7 @@ impl<'t, 'a> Svg<'t, 'a> {
                         None => (bytes, 0),
                     };
                     // The pattern already clips its tile. Explicit cover geometry avoids usvg's
-                    // extra slice clip, which resvg truncates to the outer canvas inside patterns;
+                    // extra slice clip, which resvg before 0.51 cut to the outer canvas inside patterns;
                     // explicit fit geometry lets a fitted image share its embedded copy.
                     let (iw, ih, x, y, aspect) = if aspect != "none" {
                         match image_size(&bytes) {
@@ -2467,17 +2467,21 @@ impl<'t, 'a> Svg<'t, 'a> {
         // The filter canvas is what the node draws, uncut by its ancestors' clips, plus each
         // effect's reach: 3 sigma (sigma = radius / 2) of blur, spread and offset. Filter cost
         // grows with this area, so it must not also count the reach that render bounds hold.
+        // resvg rounds an offset to whole pixels, so a shadow can land one past its exact place.
+        let pixel = self.mips.as_ref().map_or(0.0, |_| 1.0 / self.scale);
         let reach = list
             .iter()
             .map(|e| {
                 let o = &e["offset"];
+                let offset = o["x"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .abs()
+                    .max(o["y"].as_f64().unwrap_or(0.0).abs());
                 1.5 * e["radius"].as_f64().unwrap_or(0.0)
                     + e["spread"].as_f64().unwrap_or(0.0).abs()
-                    + o["x"]
-                        .as_f64()
-                        .unwrap_or(0.0)
-                        .abs()
-                        .max(o["y"].as_f64().unwrap_or(0.0).abs())
+                    + offset
+                    + if offset > 0.0 { pixel } else { 0.0 }
             })
             .fold(1.0, f64::max);
         let [x0, y0, x1, y1] = rect_of(&n["_r"]["fb"])
@@ -2726,9 +2730,10 @@ fn pixmap_naming(
     images: &HashMap<String, Vec<u8>>,
 ) -> Result<resvg::tiny_skia::Pixmap, String> {
     // Images are embedded as data: URLs; never let an href read a file from disk.
-    let mut options = resvg::usvg::Options::default();
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    let tree = resvg::usvg::Tree::from_str(svg, &options).map_err(|e| e.to_string())?;
+    let options = resvg::usvg::Options::default();
+    let mut resolvers = resvg::usvg::Resolvers::default();
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+    let tree = resvg::usvg::Tree::from_str(svg, &options, &resolvers).map_err(|e| e.to_string())?;
     let size = tree.size().to_int_size();
     checked_pixel_size(
         f64::from(size.width()),

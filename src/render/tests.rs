@@ -613,9 +613,10 @@ fn webp_frame_metadata_is_bounded_before_decoding_and_bad_headers_fall_back() {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image width="10" height="10" href="data:image/webp;base64,{data}"/></svg>"#
         );
-        let mut options = resvg::usvg::Options::default();
-        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-        let tree = resvg::usvg::Tree::from_str(&svg, &options).unwrap();
+        let options = resvg::usvg::Options::default();
+        let mut resolvers = resvg::usvg::Resolvers::default();
+        resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+        let tree = resvg::usvg::Tree::from_str(&svg, &options, &resolvers).unwrap();
         check_drawn_images(tree.root(), &HashMap::new())
     };
     let check_all = |bytes: &[u8], dims: &str| {
@@ -1433,6 +1434,43 @@ fn filter_covers_the_unclipped_content_plus_three_sigma() {
 }
 
 #[test]
+fn a_hard_shadow_whose_offset_falls_between_pixels_is_drawn() {
+    let tree = Tree {
+        nodes: Default::default(),
+        children: Default::default(),
+        blobs: Vec::new().into(),
+    };
+    let images = |_: &str| None;
+    let line = serde_json::json!({ "id": "line", "type": "RECTANGLE", "_r": {
+        "size": { "x": 60, "y": 1 }, "m": [1,0,0,1,0,0],
+        "fb": { "x": 0, "y": 0, "width": 60, "height": 1 },
+        "fillPaints": [{ "type": "SOLID", "color": { "r": 1, "g": 0, "b": 0, "a": 1 } }],
+        "effects": [{ "type": "DROP_SHADOW", "visible": true, "radius": 0,
+            "offset": { "x": 0, "y": 5 }, "color": { "r": 0, "g": 0, "b": 0, "a": 1 } }] }});
+    // At half scale the shadow starts at 2.5 px.
+    let svg = Svg::new(&tree, &images)
+        .for_raster()
+        .document(&line, [0.0, 0.0, 60.0, 12.0], 0.5);
+    let pixels = pixmap(&svg).unwrap();
+    assert!((2..=3).any(|y| pixels.pixel(15, y).unwrap().alpha() > 100));
+}
+
+#[test]
+fn an_image_href_never_reads_a_file() {
+    let file = std::env::temp_dir().join(format!("figlens-href-{}.png", std::process::id()));
+    let mut image = resvg::tiny_skia::Pixmap::new(10, 10).unwrap();
+    image.fill(resvg::tiny_skia::Color::BLACK);
+    std::fs::write(&file, image.encode_png().unwrap()).unwrap();
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image width="10" height="10" href="{}"/></svg>"#,
+        file.display()
+    );
+    let drawn = pixmap(&svg);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(drawn.unwrap().pixel(5, 5).unwrap().alpha(), 0);
+}
+
+#[test]
 fn pure_blur_skips_shadow_intermediates_without_changing_pixels() {
     let tree = Tree {
         nodes: Default::default(),
@@ -1710,6 +1748,37 @@ fn stretch_fills_leave_the_area_past_the_image_empty() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_raised_saturation_makes_an_image_more_vivid() {
+    let tree = Tree {
+        nodes: Default::default(),
+        children: Default::default(),
+        blobs: Vec::new().into(),
+    };
+    let mut image = resvg::tiny_skia::Pixmap::new(10, 10).unwrap();
+    for pixel in image.data_mut().chunks_exact_mut(4) {
+        pixel.copy_from_slice(&[180, 140, 120, 255]);
+    }
+    let bytes = crate::export::encode(&image, crate::export::Format::Png, 95, None)
+        .unwrap()
+        .bytes;
+    let images = |_: &str| Some(bytes.clone());
+    let node = serde_json::json!({ "id": "image", "type": "RECTANGLE", "_r": {
+            "size": { "x": 10, "y": 10 }, "m": [1,0,0,1,0,0],
+            "fillPaints": [{ "type": "IMAGE", "imageScaleMode": "FILL",
+                "image": { "hash": "h" }, "paintFilter": { "vibrance": 0.5 } }] }});
+    let svg = Svg::new(&tree, &images).document(&node, [0.0, 0.0, 10.0, 10.0], 1.0);
+    let pixel = pixmap(&svg).unwrap().pixel(5, 5).unwrap();
+    // The source moved away from its linear luminance by 1.5.
+    for (got, want) in [
+        (pixel.red(), 193),
+        (pixel.green(), 136),
+        (pixel.blue(), 102),
+    ] {
+        assert!(got.abs_diff(want) <= 2, "{pixel:?}");
     }
 }
 

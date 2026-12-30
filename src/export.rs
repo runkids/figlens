@@ -658,15 +658,16 @@ fn shape(svg: &[u8]) -> Option<Shape> {
         }
     }
     // Never let an href read a file from disk.
-    let mut options = Options::default();
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    let options = Options::default();
+    let mut resolvers = resvg::usvg::Resolvers::default();
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
     // An oversized image is left out of the comparison instead of being decoded.
     let load = ImageHrefResolver::default_data_resolver();
-    options.image_href_resolver.resolve_data = Box::new(move |mime, data, options| {
+    resolvers.image_href.resolve_data = Box::new(move |mime, data, options, resolvers| {
         render::check_source_image(&data, &Default::default()).ok()?;
-        load(mime, data, options)
+        load(mime, data, options, resolvers)
     });
-    let tree = Tree::from_data(svg, &options).ok()?;
+    let tree = Tree::from_data(svg, &options, &resolvers).ok()?;
     let mut outline = Vec::new();
     walk(tree.root(), &mut outline);
     if outline.is_empty() {
@@ -689,7 +690,7 @@ fn shape(svg: &[u8]) -> Option<Shape> {
         .flat_map(|s| s.1.iter())
         .fold(0.0_f32, |m, v| m.max(*v));
     // Strokes count as what they cover, so a stroked icon compares with its outlined copy.
-    let b = tree.root().abs_stroke_bounding_box();
+    let b = tree.root().abs_stroke_bounding_box()?;
     let scale = 64.0 / b.width().max(b.height()).max(f32::EPSILON);
     let transform = resvg::tiny_skia::Transform::from_row(
         scale,

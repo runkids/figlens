@@ -54,4 +54,5 @@ The wiki holds procedures, reference and decisions, and no task needs all of it 
 
 ## History
 
+- [Pure-blur filter intermediates](history/pure-blur-filters.md): measurements of the 2026-10-26 raster-only filter change on resvg 0.48.1.
 - [Reviewed component mappings in Pi](history/pi-workflow.md): implementation and verification scope for the preview/Pi release.
