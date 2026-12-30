@@ -39,18 +39,20 @@ impl Vars {
             extends: HashMap::new(),
         };
         let mut hold = |bytes: usize| {
-            *held += size_of::<String>() + bytes;
+            let bytes = size_of::<String>() + bytes;
+            *held += bytes;
             if *held > limits.held {
                 return Err(variables_too_large(limits.held));
             }
-            Ok(())
+            Ok(bytes)
         };
         // Read once here: a file can name one set from many nodes, and give it many modes.
         let mut parents = HashMap::<String, String>::new();
+        let mut parent_bytes = 0;
         for (id, sets) in vars.iter() {
             let parent = sets.iter().find_map(extended);
             if let Some(parent) = parent.and_then(|p| set_id(&vars, p)) {
-                hold(id.len() + parent.len())?;
+                parent_bytes += hold(id.len() + parent.len())?;
                 parents.insert(id.clone(), parent);
             }
         }
@@ -65,6 +67,8 @@ impl Vars {
             }
             vars.extends.insert(id.clone(), ids);
         }
+        // The table of parents ends here.
+        *held -= parent_bytes;
         Ok(vars)
     }
 }

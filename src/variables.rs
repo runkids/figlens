@@ -857,6 +857,10 @@ mod tests {
             let few = whole(tree, 9 * SIZE / 2).unwrap_err().to_string();
             assert!(few.contains("memory of the file's variables"), "{few}");
             assert!(whole(tree, 6 * SIZE).is_ok());
+            // The table of parents is gone when variables are listed: here one missing id.
+            let missing = json!([alias_to(&"n".repeat(SIZE))]);
+            let missing = |held| variables_within(tree, Some(&missing), limits(held));
+            assert!(missing(15 * SIZE / 2).is_err() && missing(17 * SIZE / 2).is_ok());
         });
         let of = object(vec![("guid", local(1))]);
         let keyed_set = vec![("key", long()), ("backingVariableSetId", of)];
