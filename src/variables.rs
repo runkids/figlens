@@ -825,6 +825,12 @@ mod tests {
             assert!(few.contains("memory of the file's variables"), "{few}");
             assert!(whole(tree, 6 * SIZE).is_ok());
         });
+        let of = object(vec![("guid", local(1))]);
+        let keyed_set = vec![("key", long()), ("backingVariableSetId", of)];
+        with_page(&[set(), node("VARIABLE_SET", 2, keyed_set)], |tree| {
+            // Twice in the set, and once for each of the two tables that name it.
+            assert!(whole(tree, 7 * SIZE / 2).is_err() && whole(tree, 5 * SIZE).is_ok());
+        });
         let long_version = object(vec![(
             "assetRef",
             object(vec![("key", text("k")), ("version", long())]),
