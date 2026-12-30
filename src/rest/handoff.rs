@@ -188,6 +188,35 @@ pub(super) fn fields(k: &Obj, kind: &str, parent: Option<&Obj>, out: &mut Obj) {
     }
 }
 
+/// Feature of a layer inside an instance whose color an extended collection decides.
+pub(crate) const EXTENDED_COLORS: &str = "extendedCollectionColors";
+
+/// `bound`: the node binds a variable whose collection takes its mode from one extending it.
+/// `kept`: a color of it, inside an instance, could not be resolved for that reason.
+pub(super) fn extended_collections(bound: bool, kept: bool, out: &mut Obj) {
+    let items = [
+        (
+            bound,
+            "extendedCollections",
+            "The layer uses an extended variable collection, whose own values are not read; variables list the values of the collection it extends.",
+        ),
+        (
+            kept,
+            EXTENDED_COLORS,
+            "A color inside an instance is set by an extended variable collection, whose own values are not read; it keeps the color stored for the instance, which can be the main component's.",
+        ),
+    ];
+    for (_, feature, reason) in items.into_iter().filter(|i| i.0) {
+        let meta = out.entry("_figlens").or_insert_with(|| json!({}));
+        if !meta["unrepresented"].is_array() {
+            meta["unrepresented"] = json!([]);
+        }
+        meta["unrepresented"].as_array_mut().unwrap().push(json!({
+            "feature":feature,"sourceFields":["variableModeBySetMap"],"state":"not-emitted","reason":reason,
+        }));
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Inventory {
     checked: usize,

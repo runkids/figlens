@@ -60,7 +60,17 @@ Evidence (2026-11-03): two production files stored 161 annotations on frames, in
 
 Each feature has a node count, reason and up to five example node IDs (at most 1,024 bytes each); `examplesTruncated` discloses omissions. Counts concern the selected expanded subtree, including recorded hidden nodes, independently of inspect depth. Hidden instance descendants are not checked. Exact instance-sublayer selection recomputes the inventory so siblings cannot leak into its counts. Missing diagnostics do not establish complete semantics or Figma parity. Verification remains `not-compared-with-figma`.
 
-`inspect` exposes that inventory as `handoffDiagnostics`; it also preserves existing recorded `textAutoResize`, `textTruncation`, `maxLines` and `textDecoration` in its compact typography. Full text, style ranges and source markers remain in `nodes`. Bundles retain the inventory in `design/nodes.json`, emit one warning per feature and include those warnings in `context.md`. Asset failures remain separate. Export pixels are unchanged; there is no new rendering or inference. Pi's existing discovered tools return the same summary/errors; mapping signatures ignore this metadata. The [raw-field and transport research](handoff-research.md) records evidence and remaining implementation prerequisites.
+`inspect` exposes that inventory as `handoffDiagnostics`; it also preserves existing recorded `textAutoResize`, `textTruncation`, `maxLines` and `textDecoration` in its compact typography. Full text, style ranges and source markers remain in `nodes`. Bundles retain the inventory in `design/nodes.json`, emit one warning per feature and include those warnings in `context.md`. Asset failures remain separate. Export pixels are unchanged, apart from the colors in the next section; there is no new rendering or inference. Pi's existing discovered tools return the same summary/errors; mapping signatures ignore this metadata. The [raw-field and transport research](handoff-research.md) records evidence and remaining implementation prerequisites.
+
+## Extended variable collections
+
+An extended collection (Figma Enterprise) gives a library's variables its own values. Its modes name the ones they stand for (`parentVariableSetId`, `parentModeId`; else the set's `backingVariableSetId`), and each value is a `VARIABLE_OVERRIDE` record. figlens reads none of those values:
+
+- Where such a mode is in effect, a paint inside an instance keeps its stored color instead of taking the parent collection's. The stored color is the instance's own when it replaced the paint, else the main component's. A mode of the parent set further in wins again.
+- `handoffDiagnostics` counts the layers that bind such a variable (`extendedCollections`) and the colors kept inside instances (`extendedCollectionColors`). Bundles warn of both; `export` and `compare-image` only of the colors.
+- `variables` lists the parent's values and adds `_figlens.extendedCollections`. DTCG export of the extended collection fails with `unknown_collection`.
+
+Evidence (2026-12-30): the field names come from the schema inside a real file, and Figma's Plugin API documents `parentModeId` and extensions of extensions. No available file has such a collection, so this is tested on synthetic files only; how a frame stores the mode it selects is assumed. Read the values only after comparing a real file with Figma.
 
 ## Evidence and limits
 

@@ -15,14 +15,15 @@ use crate::{Tree, to_json};
 
 mod annotations;
 pub mod compact;
-mod handoff;
+pub(crate) mod handoff;
 mod semantics;
 
 type Obj = Map<String, Json>;
 /// Variables and variable sets by guid and by library key; a key can name several imported copies.
 pub(crate) type Vars = HashMap<String, Vec<Json>>;
-/// Variable set (library key, or guid when local) → the mode a node resolves it in.
-type Modes = HashMap<String, String>;
+/// Variable set (library key, or guid when local) → the mode a node resolves it in; `None` when
+/// a collection extending the set decides, as its own values are not read.
+type Modes = HashMap<String, Option<String>>;
 
 /// `{"document": ...}` for the frame `root`, with instances expanded, plus the
 /// `components`, `componentSets` and `styles` the document references.
@@ -449,15 +450,55 @@ fn with_modes(vars: &Vars, map: &Json, modes: &Modes) -> Modes {
             set_id(vars, &e["variableSetID"]),
             guid(&e["variableModeID"]),
         ) {
-            out.insert(set, mode);
+            out.insert(set, Some(mode));
+        }
+    }
+    // Last, so that an extension wins over an entry for the collection it extends.
+    for e in map["entries"].as_array().into_iter().flatten() {
+        let mut set = e["variableSetID"].clone();
+        let mut mode = guid(&e["variableModeID"]);
+        // Extensions can be extended again; the limit stops a chain that loops.
+        for _ in 0..16 {
+            let Some((parent, parent_mode)) = copies(vars, &set)
+                .first()
+                .and_then(|s| extended(s, mode.as_deref()))
+            else {
+                break;
+            };
+            let Some(id) = set_id(vars, &parent) else {
+                break;
+            };
+            out.insert(id, None);
+            (set, mode) = (parent, parent_mode);
         }
     }
     out
 }
 
+/// The collection that the variable set `set` extends, and the mode there that its `mode` (or
+/// its first one) stands for. `None` for a collection that extends no other.
+pub(crate) fn extended(set: &Json, mode: Option<&str>) -> Option<(Json, Option<String>)> {
+    let modes = set["variableSetModes"].as_array();
+    let own = modes
+        .into_iter()
+        .flatten()
+        .find(|m| mode.is_none() || guid(&m["id"]).as_deref() == mode);
+    let parent = own
+        .and_then(|m| m.get("parentVariableSetId"))
+        .or_else(|| set.get("backingVariableSetId"))?;
+    Some((parent.clone(), own.and_then(|m| guid(&m["parentModeId"]))))
+}
+
 /// The color a variable binding (`colorVar`) takes in `modes`, following aliases; a set without
-/// an explicit mode uses its first one by sort position. `None` keeps the cached color.
-fn resolve(vars: &Vars, binding: &Json, modes: &Modes, depth: u8) -> Option<Json> {
+/// an explicit mode uses its first one by sort position. `None` keeps the cached color; `unread`
+/// is set when that is because an extended collection decides the value.
+fn resolve(
+    vars: &Vars,
+    binding: &Json,
+    modes: &Modes,
+    depth: u8,
+    unread: &mut bool,
+) -> Option<Json> {
     if depth > 16 {
         return None;
     }
@@ -465,19 +506,28 @@ fn resolve(vars: &Vars, binding: &Json, modes: &Modes, depth: u8) -> Option<Json
         .into_iter()
         .find_map(|var| {
             let set = set_id(vars, &var["variableSetID"])?;
-            let mode = modes.get(&set).cloned().or_else(|| {
-                let first = copies(vars, &var["variableSetID"]).first()?["variableSetModes"]
-                    .as_array()?
-                    .iter()
-                    .min_by(|a, b| a["sortPosition"].as_str().cmp(&b["sortPosition"].as_str()))?;
-                guid(&first["id"])
-            })?;
+            let mode = match modes.get(&set) {
+                Some(Some(mode)) => mode.clone(),
+                Some(None) => {
+                    *unread = true;
+                    return None;
+                }
+                None => {
+                    let first = copies(vars, &var["variableSetID"]).first()?["variableSetModes"]
+                        .as_array()?
+                        .iter()
+                        .min_by(|a, b| {
+                            a["sortPosition"].as_str().cmp(&b["sortPosition"].as_str())
+                        })?;
+                    guid(&first["id"])?
+                }
+            };
             let data = &var["variableDataValues"]["entries"]
                 .as_array()?
                 .iter()
                 .find(|e| guid(&e["modeID"]).as_ref() == Some(&mode))?["variableData"];
             match data["dataType"].as_str()? {
-                "ALIAS" => resolve(vars, data, modes, depth + 1),
+                "ALIAS" => resolve(vars, data, modes, depth + 1, unread),
                 "COLOR" => Some(data["value"]["colorValue"].clone()),
                 _ => None,
             }
@@ -485,9 +535,11 @@ fn resolve(vars: &Vars, binding: &Json, modes: &Modes, depth: u8) -> Option<Json
 }
 
 /// Replaces the cached colors of variable-bound paints with the colors they resolve to in `modes`.
-fn bind_paints(vars: &Vars, paints: Option<&mut Json>, modes: &Modes) {
+/// True when one kept its cached color because an extended collection decides it.
+fn bind_paints(vars: &Vars, paints: Option<&mut Json>, modes: &Modes) -> bool {
+    let mut unread = false;
     for p in paints.and_then(Json::as_array_mut).into_iter().flatten() {
-        if let Some(c) = resolve(vars, &p["colorVar"], modes, 0) {
+        if let Some(c) = resolve(vars, &p["colorVar"], modes, 0, &mut unread) {
             // A solid paint carries its variable's alpha as the paint opacity.
             p["opacity"] = c["a"].clone();
             for ch in ["r", "g", "b"] {
@@ -498,7 +550,7 @@ fn bind_paints(vars: &Vars, paints: Option<&mut Json>, modes: &Modes) {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|s| resolve(vars, &s["colorVar"], modes, 0))
+            .map(|s| resolve(vars, &s["colorVar"], modes, 0, &mut unread))
             .collect();
         for (i, c) in stops.into_iter().enumerate() {
             if let (Some(c), Some(stop)) = (c, p["stops"].get_mut(i)) {
@@ -506,6 +558,7 @@ fn bind_paints(vars: &Vars, paints: Option<&mut Json>, modes: &Modes) {
             }
         }
     }
+    unread
 }
 
 struct Builder<'t, 'a> {
@@ -710,9 +763,10 @@ impl Builder<'_, '_> {
         let modes = with_modes(&self.vars, at(&kiwi, "variableModeBySetMap"), modes);
         // A direct node's cached colors are already resolved in its own context; inside an
         // instance they are the main component's, so they are resolved again here.
+        let mut kept_color = false;
         if self.ex.nodes.contains_key(id) {
             for f in ["fillPaints", "strokePaints"] {
-                bind_paints(&self.vars, kiwi.get_mut(f), &modes);
+                kept_color |= bind_paints(&self.vars, kiwi.get_mut(f), &modes);
             }
         }
         let mut out = fields(&kiwi, &kind, parent);
@@ -761,6 +815,21 @@ impl Builder<'_, '_> {
             }
         }
         handoff::fields(&kiwi, &kind, parent.or(root_parent.as_ref()), &mut out);
+        if modes.values().any(Option::is_none) {
+            let mut ids = Vec::new();
+            crate::variables::aliases(&Json::Object(out.clone()), &mut ids);
+            let mut unread = false;
+            for r in ids.iter().filter_map(|id| crate::variables::reference(id)) {
+                resolve(
+                    &self.vars,
+                    &json!({"value":{"alias":r}}),
+                    &modes,
+                    0,
+                    &mut unread,
+                );
+            }
+            handoff::extended_collections(unread, kept_color, &mut out);
+        }
         annotations::node(&kiwi, &mut out);
         if let Some(status) = self.dev_status.get(id) {
             out.insert("devStatus".into(), status.clone());
@@ -2628,6 +2697,179 @@ mod tests {
                 &json!({ "r": 0.9, "g": 0.0, "b": 0.0, "a": 1.0 }),
                 &json!(0.4)
             )
+        );
+    }
+
+    /// Kiwi values from JSON, for a tree without a file: whole numbers are `UInt`, others `Float`.
+    fn kiwi(v: &Json, field: &str) -> kiwi_schema::Value<'static> {
+        use kiwi_schema::Value as K;
+        let leak = |s: &str| -> &'static str { Box::leak(s.to_owned().into_boxed_str()) };
+        match v {
+            Json::String(s) if matches!(field, "type" | "dataType") => K::Enum("Test", leak(s)),
+            Json::String(s) => K::String(s.clone()),
+            Json::Number(n) if n.is_u64() => K::UInt(n.as_u64().unwrap() as u32),
+            Json::Number(n) => K::Float(n.as_f64().unwrap() as f32),
+            Json::Array(a) => K::Array(a.iter().map(|x| kiwi(x, "")).collect()),
+            Json::Object(o) => {
+                let fields = o.iter().map(|(k, x)| (leak(k), kiwi(x, k)));
+                K::Object("Test", fields.collect())
+            }
+            _ => panic!("no kiwi value for {v}"),
+        }
+    }
+
+    /// A Theme collection (modes 1:11 and 1:12), Brand extending it (1:31), Sub extending Brand
+    /// (1:51), a component whose layer binds a Theme color, and a frame in `mode` of `set` with
+    /// an instance that replaces that color by 0.75.
+    fn extended_collections(set: u64, mode: u64) -> Vec<Json> {
+        let id = |l: u64| json!({ "sessionID": 1, "localID": l });
+        let r = |l: u64| json!({ "guid": id(l) });
+        let color = |r: f64| json!({ "r": r, "g": 0.0, "b": 0.0, "a": 1.0 });
+        let value = |m: u64, c: f64| json!({ "modeID": id(m), "variableData": { "dataType": "COLOR", "value": { "colorValue": color(c) } } });
+        let node = |l: u64, parent: u64, kind: &str, mut rest: Json| {
+            rest["guid"] = id(l);
+            rest["type"] = json!(kind);
+            rest["parentIndex"] = json!({ "guid": id(parent), "position": "a" });
+            rest
+        };
+        let paint = |c: f64| {
+            json!([{ "type": "SOLID", "color": color(c),
+                "colorVar": { "dataType": "ALIAS", "value": { "alias": r(20) } } }])
+        };
+        let size = json!({ "x": 20.0, "y": 20.0 });
+        vec![
+            json!({ "guid": { "sessionID": 0, "localID": 0 }, "type": "DOCUMENT" }),
+            json!({ "guid": id(1), "type": "CANVAS",
+                "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "a" } }),
+            node(
+                10,
+                1,
+                "VARIABLE_SET",
+                json!({ "name": "Theme", "variableSetModes": [
+                { "id": id(11), "sortPosition": "a" }, { "id": id(12), "sortPosition": "b" }] }),
+            ),
+            node(
+                20,
+                1,
+                "VARIABLE",
+                json!({ "variableSetID": r(10),
+                "variableDataValues": { "entries": [value(11, 0.125), value(12, 0.25)] } }),
+            ),
+            node(
+                30,
+                1,
+                "VARIABLE_SET",
+                json!({ "name": "Brand", "variableSetModes": [
+                { "id": id(31), "parentVariableSetId": r(10), "parentModeId": id(11) }] }),
+            ),
+            node(
+                50,
+                1,
+                "VARIABLE_SET",
+                json!({ "name": "Sub", "variableSetModes": [
+                { "id": id(51), "parentVariableSetId": r(30), "parentModeId": id(31) }] }),
+            ),
+            node(60, 1, "SYMBOL", json!({ "size": size })),
+            node(
+                61,
+                60,
+                "RECTANGLE",
+                json!({ "size": size, "fillPaints": paint(0.125) }),
+            ),
+            node(
+                70,
+                1,
+                "FRAME",
+                json!({ "size": size, "variableModeBySetMap": { "entries": [
+                { "variableSetID": r(set), "variableModeID": id(mode) }] } }),
+            ),
+            node(
+                71,
+                70,
+                "INSTANCE",
+                json!({ "size": size, "symbolData": { "symbolID": id(60),
+                "symbolOverrides": [{ "guidPath": { "guids": [id(61)] }, "fillPaints": paint(0.75) }] } }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn an_extended_collection_keeps_the_stored_color_and_says_so() {
+        let run = |set, mode| {
+            let message = kiwi(
+                &json!({ "nodeChanges": extended_collections(set, mode) }),
+                "",
+            );
+            let doc = nodes(&Tree::new(&message), "1:70");
+            let color = doc["document"]["children"][0]["children"][0]["fills"][0]["color"]["r"]
+                .as_f64()
+                .unwrap();
+            let features: Vec<_> = doc["_figlens"]["handoffDiagnostics"]["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|i| i["feature"].as_str().unwrap().to_owned())
+                .collect();
+            (color, features)
+        };
+        let noted = vec!["extendedCollectionColors", "extendedCollections"];
+        let noted: Vec<_> = noted.into_iter().map(String::from).collect();
+        assert_eq!(run(30, 31), (0.75, noted.clone()));
+        assert_eq!(run(50, 51), (0.75, noted), "through another extension");
+        assert_eq!(run(10, 12), (0.25, vec![]), "the collection's own mode");
+    }
+
+    #[test]
+    fn a_mode_of_the_extended_collection_wins_only_further_in() {
+        let nodes = extended_collections(30, 31);
+        let vars: Vars = nodes[2..6]
+            .iter()
+            .map(|n| (guid(&n["guid"]).unwrap(), vec![n.clone()]))
+            .collect();
+        let entry = |set: u64, mode: u64| {
+            let id = |l| json!({ "sessionID": 1, "localID": l });
+            json!({ "variableSetID": { "guid": id(set) }, "variableModeID": id(mode) })
+        };
+        let brand = with_modes(&vars, &json!({ "entries": [entry(30, 31)] }), &Modes::new());
+        assert_eq!(brand["1:10"], None);
+        let inner = with_modes(&vars, &json!({ "entries": [entry(10, 12)] }), &brand);
+        assert_eq!(inner["1:10"].as_deref(), Some("1:12"));
+        let both = json!({ "entries": [entry(30, 31), entry(10, 12)] });
+        assert_eq!(with_modes(&vars, &both, &Modes::new())["1:10"], None);
+    }
+
+    #[test]
+    fn variables_and_exports_name_an_extended_collection() {
+        let message = kiwi(&json!({ "nodeChanges": extended_collections(30, 31) }), "");
+        let tree = Tree::new(&message);
+        let id = |l: u64| format!("VariableCollectionId:1:{l}");
+        assert_eq!(
+            crate::variables::variables(&tree, None)["_figlens"]["extendedCollections"],
+            json!([
+                { "id": id(30), "name": "Brand", "parentCollectionId": id(10) },
+                { "id": id(50), "name": "Sub", "parentCollectionId": id(30) },
+            ])
+        );
+        let (_, report) = crate::export::export(
+            &tree,
+            std::path::Path::new("unread.fig"),
+            "1:70",
+            crate::export::Format::Svg,
+            false,
+            1.0,
+            80,
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+        let warnings = report["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0]
+                .as_str()
+                .unwrap()
+                .contains("extendedCollectionColors")
         );
     }
 

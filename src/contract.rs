@@ -848,6 +848,7 @@ pub fn output_schema(tool: &str) -> Option<serde_json::Value> {
             "properties": {
                 "variables": {"type":"array"}, "collections": {"type":"array"},
                 "missingVariables": {"type":"array"},
+                "_figlens": {"type":"object", "description":"optional extendedCollections: collections of the file extending a listed one, whose own values are not read, with the reason"},
                 "path": {"type":"string"}, "collectionId": {"type":"string"},
                 "modeId": {"type":"string"}, "tokenCount": {"type":"integer"},
                 "diagnostics": {"type":"array"}

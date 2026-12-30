@@ -416,10 +416,16 @@ fn source_sha256(fig: &Path, decoded: Stamp) -> Option<String> {
 /// Render and handoff diagnostics of a stripped scope document, as bundle warnings.
 pub(crate) fn diagnostics(doc: &Json, warnings: &mut Vec<String>) {
     render_warnings(&doc["document"], warnings);
+    handoff_warnings(doc, None, warnings);
+}
+
+/// Each stored feature of `doc` that is not emitted (or only `feature`), as one warning line.
+pub(crate) fn handoff_warnings(doc: &Json, feature: Option<&str>, warnings: &mut Vec<String>) {
     for item in doc["_figlens"]["handoffDiagnostics"]["items"]
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|i| feature.is_none_or(|f| i["feature"] == f))
     {
         warnings.push(format!(
             "Handoff {}: {} node(s) have stored data not emitted. {}",

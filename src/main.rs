@@ -151,7 +151,8 @@ usage:
                                              prints one JSON line per id, the nodes output with its
                                              nodeId, or {nodeId,error}; --compact [--subtrees] also works
   figlens variables <file.fig> [node]          print the variables a frame binds (design/variables.json);
-                                             without a node, every local variable
+                                             without a node, every local variable; _figlens names
+                                             extended collections, whose own values are not read
   figlens variables <file.fig> --format dtcg --collection ID --mode ID --out FILE
                      [--alias-mode COLLECTION=MODE ...]
                                              write DTCG 2025.10 color/number/alias tokens for exact IDs

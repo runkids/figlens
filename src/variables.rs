@@ -4,7 +4,9 @@
 use serde_json::{Value as Json, json};
 
 use crate::Tree;
-use crate::rest::{Vars, alias, copies, guid, variable_order, variables as file_variables};
+use crate::rest::{
+    Vars, alias, copies, extended, guid, variable_order, variables as file_variables,
+};
 
 /// Variables referenced by the REST `document` (or, without one, every local variable).
 pub fn variables(tree: &Tree, document: Option<&Json>) -> Json {
@@ -96,7 +98,52 @@ fn resolve(vars: &Vars, mut ids: Vec<String>) -> Json {
         }
         found.push(snapshot);
     }
-    json!({ "variables": found, "collections": collections, "missingVariables": missing })
+    let extensions = extensions(vars, &collections);
+    let mut out =
+        json!({ "variables": found, "collections": collections, "missingVariables": missing });
+    if !extensions.is_empty() {
+        out["_figlens"] = json!({ "extendedCollections": extensions, "reason": "These collections extend a listed one; their own values are not read, so the values here are those of the collection they extend." });
+    }
+    out
+}
+
+/// The collections of the file that extend one in `listed`, directly or through another, by id.
+fn extensions(vars: &Vars, listed: &[Json]) -> Vec<Json> {
+    let mut out = std::collections::BTreeMap::new();
+    // A keyed set is in `vars` twice, under its guid and its key; its id is the same.
+    for set in vars
+        .values()
+        .flatten()
+        .filter(|s| s["type"] == "VARIABLE_SET")
+    {
+        let own = match (set["key"].as_str(), set["version"].as_str()) {
+            (Some(key), Some(version)) => json!({ "assetRef": { "key": key, "version": version } }),
+            _ => json!({ "guid": set["guid"] }),
+        };
+        let (Some(id), Some((parent, mut mode))) = (collection_id(&own), extended(set, None))
+        else {
+            continue;
+        };
+        let direct = collection_id(&parent);
+        let mut ancestor = parent;
+        // Stops a chain that loops.
+        for _ in 0..16 {
+            let is = collection_id(&ancestor);
+            if listed.iter().any(|c| c["id"].as_str() == is.as_deref()) {
+                let entry = json!({ "id": id, "name": set["name"], "parentCollectionId": direct });
+                out.insert(id, entry);
+                break;
+            }
+            let Some(next) = copies(vars, &ancestor)
+                .first()
+                .and_then(|s| extended(s, mode.as_deref()))
+            else {
+                break;
+            };
+            (ancestor, mode) = next;
+        }
+    }
+    out.into_values().collect()
 }
 
 /// One line per variable, collection or unresolved id that differs from a plugin `variables.json`.
@@ -182,17 +229,21 @@ fn walk_aliases(v: &Json, ids: &mut Vec<String>, seen: &mut std::collections::Ha
 
 /// The kiwi variable a REST id names: `VariableID:<guid>` or `VariableID:<key>/<version>`.
 fn lookup<'v>(vars: &'v Vars, id: &str) -> Option<&'v Json> {
+    copies(vars, &reference(id)?)
+        .into_iter()
+        .find(|v| v["type"] == "VARIABLE")
+}
+
+/// The kiwi reference of a REST variable id.
+pub(crate) fn reference(id: &str) -> Option<Json> {
     let id = id.strip_prefix("VariableID:")?;
-    let r = match id.split_once('/') {
+    Some(match id.split_once('/') {
         Some((key, version)) => json!({ "assetRef": { "key": key, "version": version } }),
         None => {
             let (s, l) = id.split_once(':')?;
             json!({ "guid": { "sessionID": s.parse::<u64>().ok()?, "localID": l.parse::<u64>().ok()? } })
         }
-    };
-    copies(vars, &r)
-        .into_iter()
-        .find(|v| v["type"] == "VARIABLE")
+    })
 }
 
 fn collection_id(set: &Json) -> Option<String> {

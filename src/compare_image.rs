@@ -343,6 +343,8 @@ pub fn compare(
     let region_pixels: u64 = regions.iter().map(|r| r.0).sum();
     let mut warnings = Vec::new();
     crate::bundle::render_warnings(n, &mut warnings);
+    let colors = Some(crate::rest::handoff::EXTENDED_COLORS);
+    crate::bundle::handoff_warnings(&prepared.document, colors, &mut warnings);
     warnings.extend(render::dropped_blur_warnings(&dropped));
     let mut report = json!({
         "node": {"id": id, "name": n["name"], "type": n["type"]},

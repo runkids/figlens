@@ -123,6 +123,8 @@ pub fn export(
     // Name what the renderer skipped or approximated, as bundle warnings do.
     let mut skipped = Vec::new();
     crate::bundle::render_warnings(prepared.node(), &mut skipped);
+    let colors = Some(crate::rest::handoff::EXTENDED_COLORS);
+    crate::bundle::handoff_warnings(&prepared.document, colors, &mut skipped);
     missing_inputs(tree, prepared.node(), &prepared.images, &mut skipped);
     if let Some(Json::Array(warnings)) = report.get_mut("warnings") {
         warnings.extend(skipped.into_iter().map(Json::from));
