@@ -1,7 +1,7 @@
 //! Figma REST-shaped `nodes.json` (the plugin's export) built from a `.fig`:
 //! kiwi fields are renamed and reshaped into the REST fields design-to-code reads.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value as Json, json};
@@ -286,39 +286,37 @@ pub(crate) fn style_id(tree: &Tree, styles: &Styles, r: &Json) -> Option<String>
         .cloned()
 }
 
-/// The `fillPaints` of the stored nodes `ids`, with a linked fill style's paints as `nodes`
-/// reports them: what `render` draws of the sections around an exported one.
-pub(crate) fn stored_fills(tree: &Tree, ids: &[String]) -> Vec<Json> {
-    if ids.is_empty() {
-        return Vec::new();
-    }
-    let b = Builder {
-        tree,
-        ex: Expansion {
-            nodes: HashMap::new(),
-            children: HashMap::new(),
-        },
-        base: Mat::IDENTITY,
-        vars: variables(tree),
-        styles: library_styles(tree),
-        dev_status: HashMap::new(),
-        render: true,
-        budget: None,
-    };
-    ids.iter()
-        .map(|id| {
-            let mut k = object(to_json(tree.nodes[id]));
-            b.apply_paint_styles(&mut k, &context(tree, &b.vars, id));
-            k.remove("fillPaints").unwrap_or_default()
-        })
-        .collect()
+/// What one build converts, in `expand::kiwi_bytes`. The decoded-item limit counts a style's
+/// paints once, however many layers and ranges take a copy, and leaves room for a single layer
+/// whose JSON needs gigabytes.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Paints copied from linked styles, all layers together.
+    style_paints: usize,
+    /// The stored fields of one layer.
+    layer: usize,
 }
+
+const LIMITS: Limits = Limits {
+    style_paints: 128 * 1024 * 1024,
+    layer: 128 * 1024 * 1024,
+};
 
 fn build(
     tree: &Tree,
     root: &str,
     render: bool,
     budget: Option<&Budget>,
+) -> Result<Json, crate::FigError> {
+    build_within(tree, root, render, budget, LIMITS)
+}
+
+fn build_within(
+    tree: &Tree,
+    root: &str,
+    render: bool,
+    budget: Option<&Budget>,
+    limits: Limits,
 ) -> Result<Json, crate::FigError> {
     let styles = library_styles(tree);
     let mut dev_status = HashMap::new();
@@ -390,10 +388,19 @@ fn build(
         dev_status,
         render,
         budget,
+        limits,
+        copied: Cell::new(0),
+        over: OnceCell::new(),
     };
     // Explicit variable modes are inherited from ancestors above `root` too.
     let modes = parent_id(tree, root).map_or_else(Modes::new, |p| context(tree, &b.vars, &p));
-    let document = b.node(root, None, &modes, true, None);
+    let mut document = b.node(root, None, &modes, true, None);
+    if render && document["type"] == "SECTION" {
+        document["_r"]["sectionFills"] = b.section_fills(root).into();
+    }
+    if let Some(e) = b.over.into_inner() {
+        return Err(e);
+    }
     if budget.is_some_and(Budget::exceeded) {
         return Ok(Json::Null);
     }
@@ -679,9 +686,57 @@ struct Builder<'t, 'a> {
     budget: Option<&'t Budget<'t>>,
     /// Stored node id → REST `devStatus`.
     dev_status: HashMap<String, Json>,
+    limits: Limits,
+    /// Charged to `limits.style_paints` so far.
+    copied: Cell<usize>,
+    /// The limit this build crossed; the rest of it is then left out.
+    over: OnceCell<crate::FigError>,
 }
 
 impl Builder<'_, '_> {
+    /// `kiwi_bytes` of `v`, or `None`, ending the build, when they are more than `left` of the
+    /// `kind` limit, and `None` for all that follows, so that nothing more is measured. Asked before `v` is converted, whose JSON takes several times as much.
+    fn charge(
+        &self,
+        v: &kiwi_schema::Value,
+        left: usize,
+        kind: &str,
+        limit: usize,
+    ) -> Option<usize> {
+        if self.over.get().is_some() {
+            return None;
+        }
+        // Every value counts at least one byte, so an estimate cut short is over too.
+        let bytes = crate::expand::kiwi_bytes(v, &mut left.saturating_add(1));
+        if bytes > left {
+            let _ = self.over.set(crate::parse::exceeded(kind, limit));
+        }
+        (bytes <= left).then_some(bytes)
+    }
+
+    /// The fields of the stored node `id`; `None` past the layer limit.
+    fn stored(&self, id: &str) -> Option<Obj> {
+        let (node, limit) = (self.tree.nodes[id], self.limits.layer);
+        self.charge(node, limit, "estimated bytes of one layer", limit)?;
+        Some(object(to_json(node)))
+    }
+
+    /// The fills of the sections that hold the stored section `id`, nearest first: `render`
+    /// draws them behind it.
+    fn section_fills(&self, id: &str) -> Vec<Json> {
+        let mut fills = Vec::new();
+        let mut at = parent_id(self.tree, id);
+        while let Some(id) = at.filter(|p| plugin_type(self.tree.nodes[p]) == "SECTION") {
+            let Some(mut k) = self.stored(&id) else {
+                break;
+            };
+            self.apply_paint_styles(&mut k, &context(self.tree, &self.vars, &id));
+            fills.push(k.remove("fillPaints").unwrap_or_default());
+            at = parent_id(self.tree, &id);
+        }
+        fills
+    }
+
     /// REST `styles`: style kind → the id of the style node (a library style's local copy).
     fn style_refs(&self, k: &Obj) -> Obj {
         let mut out = Obj::new();
@@ -784,7 +839,12 @@ impl Builder<'_, '_> {
     /// same place if it binds the same variables, as only that one can have its value.
     fn style_paints(&self, refs: &Obj, kind: &str, modes: &Modes, stored: &Json) -> Option<Json> {
         let id = refs.get(kind)?.as_str()?;
-        let mut paints = to_json(self.tree.nodes[id].get("fillPaints")?);
+        let paints = self.tree.nodes[id].get("fillPaints")?;
+        let (copied, limit) = (self.copied.get(), self.limits.style_paints);
+        let kind = "estimated bytes copied from linked color styles in the selection";
+        let bytes = self.charge(paints, limit - copied, kind, limit)?;
+        self.copied.set(copied + bytes);
+        let mut paints = to_json(paints);
         bind_paints(&self.vars, Some(&mut paints), modes);
         let kept = |new: &Json, old: &Json| {
             let mut unread = false;
@@ -832,6 +892,9 @@ impl Builder<'_, '_> {
             .cloned()
             .unwrap_or_default();
         let mut table = Obj::new();
+        // Each row starts from the node; its text data, with every row, is not read there.
+        let mut base = k.clone();
+        base.remove("textData");
         for e in td["styleOverrideTable"].as_array().into_iter().flatten() {
             let (Some(sid), Some(fields)) = (e["styleID"].as_u64(), e.as_object()) else {
                 continue;
@@ -839,7 +902,7 @@ impl Builder<'_, '_> {
             if !ids.iter().any(|i| i.as_u64() == Some(sid)) {
                 continue;
             }
-            let mut merged = k.clone();
+            let mut merged = base.clone();
             let mut set: Vec<&str> = Vec::new();
             let style = self
                 .style_refs(fields)
@@ -919,7 +982,9 @@ impl Builder<'_, '_> {
             .is_some_and(|b| b.target == id && !b.inside.replace(true));
         let (kiwi, kind, name, matrix) = match self.ex.nodes.get(id) {
             Some(e) => {
-                let mut k = object(to_json(self.tree.nodes[&e.source]));
+                let Some(mut k) = self.stored(&e.source) else {
+                    return Json::Null;
+                };
                 // The main's axis values belong to the main's font.
                 if e.props.contains_key("fontName") {
                     k.remove("fontVariations");
@@ -938,7 +1003,9 @@ impl Builder<'_, '_> {
             }
             None => {
                 let node = self.tree.nodes[id];
-                let mut k = object(to_json(node));
+                let Some(mut k) = self.stored(id) else {
+                    return Json::Null;
+                };
                 let style_ref = k.clone();
                 self.apply_text_style(&mut k, &style_ref, 1.0);
                 let name = at(&k, "name").as_str().unwrap_or("").to_owned();
@@ -948,6 +1015,9 @@ impl Builder<'_, '_> {
         let mut kiwi = kiwi;
         let modes = with_modes(&self.vars, at(&kiwi, "variableModeBySetMap"), modes);
         self.apply_paint_styles(&mut kiwi, &modes);
+        if self.over.get().is_some() {
+            return Json::Null;
+        }
         // A direct node's cached colors are already resolved in its own context; inside an
         // instance they are the main component's, so they are resolved again here.
         let mut kept_color = false;
@@ -2931,10 +3001,142 @@ mod tests {
             dev_status: HashMap::new(),
             render: false,
             budget: None,
+            limits: LIMITS,
+            copied: Cell::new(0),
+            over: OnceCell::new(),
         };
         let mut k = obj(json!({ "styleIdForFill": { "guid": { "sessionID": 9, "localID": 1 } } }));
         builder.apply_paint_styles(&mut k, &modes);
         assert_eq!(k["fillPaints"][0]["color"]["r"], 0.75);
+    }
+
+    #[test]
+    fn a_build_stops_at_its_limits_before_it_copies() {
+        use kiwi_schema::Value as K;
+        let object = |fields: Vec<(&'static str, K<'static>)>| {
+            K::Object("Test", fields.into_iter().collect())
+        };
+        let id = |l| object(vec![("sessionID", K::UInt(1)), ("localID", K::UInt(l))]);
+        let linked = |field| (field, object(vec![("guid", id(9))]));
+        let node = |kind, parent, mut more: Vec<(&'static str, K<'static>)>| {
+            more.push(("type", K::Enum("NodeType", kind)));
+            more.push(("parentIndex", object(vec![("guid", id(parent))])));
+            object(more)
+        };
+        let rows = || {
+            let row = |l| object(vec![("styleID", K::UInt(l)), linked("styleIdForFill")]);
+            K::Array(vec![row(1), row(2), row(3)])
+        };
+        let paint = || object(vec![("type", K::Enum("PaintType", "SOLID"))]);
+        let style = object(vec![("fillPaints", K::Array(vec![paint(), paint()]))]);
+        let text = object(vec![
+            ("characters", K::String("ab".into())),
+            ("characterStyleIDs", K::Array(vec![K::UInt(1), K::UInt(2)])),
+            ("styleOverrideTable", rows()),
+        ]);
+        let region = object(vec![("styleID", K::UInt(1))]);
+        let main = object(vec![("symbolID", id(6))]);
+        let fill = || vec![linked("styleIdForFill")];
+        let changes = [
+            // Only sections are drawn behind a section.
+            ("1:8", node("FRAME", 0, fill())),
+            (
+                "1:1",
+                node(
+                    "SECTION",
+                    8,
+                    vec![
+                        linked("styleIdForFill"),
+                        ("name", K::String("n".repeat(4096))),
+                    ],
+                ),
+            ),
+            ("1:2", node("SECTION", 1, fill())),
+            (
+                "1:3",
+                node(
+                    "TEXT",
+                    2,
+                    vec![linked("styleIdForStrokeFill"), ("textData", text)],
+                ),
+            ),
+            (
+                "1:4",
+                node(
+                    "VECTOR",
+                    2,
+                    vec![
+                        ("fillGeometry", K::Array(vec![region])),
+                        ("vectorData", object(vec![("styleOverrideTable", rows())])),
+                    ],
+                ),
+            ),
+            ("1:5", node("INSTANCE", 2, vec![("symbolData", main)])),
+            ("1:6", node("SYMBOL", 0, vec![])),
+            ("1:7", node("RECTANGLE", 6, fill())),
+            ("1:9", style),
+        ];
+        let children = [
+            ("1:1", vec!["1:2"]),
+            ("1:2", vec!["1:3", "1:4", "1:5"]),
+            ("1:6", vec!["1:7"]),
+        ];
+        let tree = Tree {
+            nodes: changes
+                .iter()
+                .map(|(id, n)| (id.to_string(), n))
+                .collect::<HashMap<_, _>>()
+                .into(),
+            children: children
+                .map(|(id, c)| (id.to_owned(), c.into_iter().map(Into::into).collect()))
+                .into(),
+            blobs: Vec::new().into(),
+        };
+        let bytes = |v: &K| crate::expand::kiwi_bytes(v, &mut usize::MAX.clone());
+        let paints = bytes(tree.nodes["1:9"].get("fillPaints").unwrap());
+        let error = |root, render, limits| {
+            build_within(&tree, root, render, None, limits)
+                .err()
+                .map(|e| (e.kind(), e.to_string()))
+        };
+        // The copies each scope takes: of the text's rows and the vector's regions only those in
+        // use, with the regions and the sections around an exported one for the renderer alone.
+        for (root, render, copies) in [
+            ("1:3", false, 3),
+            ("1:4", false, 0),
+            ("1:4", true, 1),
+            ("1:5", false, 1),
+            ("1:2", false, 5),
+            ("1:2", true, 7),
+        ] {
+            let limits = |style_paints| Limits {
+                style_paints,
+                ..LIMITS
+            };
+            let enough = copies * paints;
+            assert_eq!(error(root, render, limits(enough)), None, "{root} {render}");
+            if enough > 0 {
+                let (kind, text) = error(root, render, limits(enough - 1)).unwrap();
+                assert_eq!(kind, crate::ErrorKind::ParseBudget);
+                assert!(text.contains("copied from linked color styles"), "{text}");
+                // The last copy meets a limit the others used up exactly.
+                assert!(error(root, render, limits(enough - paints)).is_some());
+            }
+        }
+        // One layer's stored fields: its own, those an instance reads from its main component,
+        // and those of the section an exported one is in.
+        for (root, render, layer) in [
+            ("1:3", false, "1:3"),
+            ("1:5", false, "1:7"),
+            ("1:2", true, "1:1"),
+        ] {
+            let limits = |layer| Limits { layer, ..LIMITS };
+            let enough = bytes(tree.nodes[layer]);
+            assert_eq!(error(root, render, limits(enough)), None, "{root}");
+            let (kind, text) = error(root, render, limits(enough - 1)).unwrap();
+            assert_eq!(kind, crate::ErrorKind::ParseBudget);
+            assert!(text.contains("one layer"), "{text}");
+        }
     }
 
     #[test]

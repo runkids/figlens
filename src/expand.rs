@@ -581,7 +581,8 @@ pub(crate) fn kiwi_bytes(v: &Value, left: &mut usize) -> usize {
         // Enum members convert to an owned string of their name.
         Value::String(s) => s.len() + 24,
         Value::Enum(_, name) => name.len() + 24,
-        Value::Bytes(b) => 24 + 4 * b.len(),
+        // `to_json` names their count instead of listing them.
+        Value::Bytes(_) => 48,
         Value::Array(a) => 24 + sum_while(a, left, kiwi_bytes),
         Value::Object(_, o) => {
             48 + sum_while(o, left, |(k, v), left| k.len() + 24 + kiwi_bytes(v, left))

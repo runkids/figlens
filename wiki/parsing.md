@@ -34,7 +34,7 @@ Original-image reads share `read_image` in `src/lib.rs`. `render::images` spends
 
 Budget failures use the existing `FigError` channel with the stable prefix `parse budget exceeded:`, a limit kind, its numeric ceiling and a next step. CLI calls fail; MCP returns `isError: true` with the text in `content`. Keep design contents out of error text. Panic catching and larger stacks do not replace these checks.
 
-This batch does not bound ZIP central-directory indexing before `canvas.fig` is selected, codec internals beyond their existing checks (including ruzstd's default window limit), every third-party decoder call made directly by library consumers, or later expansion/rendering/bundle work beyond the layer depth below. Caller-constructed `Value` trees bypass document parsing. Output JSON size and request transport size are separate concerns. Do not claim that this makes every MCP input crash-proof.
+This batch does not bound ZIP central-directory indexing before `canvas.fig` is selected, codec internals beyond their existing checks (including ruzstd's default window limit), every third-party decoder call made directly by library consumers, or later expansion/rendering/bundle work beyond the layer depth and build limits below. Caller-constructed `Value` trees bypass document parsing. Output JSON size and request transport size are separate concerns. Do not claim that this makes every MCP input crash-proof.
 
 ## Layer depth
 
@@ -49,9 +49,20 @@ Layers nest through the flat `nodeChanges` list's `parentIndex`, so value depth 
 | preview catalog | `0:0`, on start and on each reload | start fails; a reload keeps the previous view |
 | `compare` | through `resolve_nodes` | the command fails |
 
-`rest::nodes`/`render_nodes` remain for tests and panic with the same message. Search's bounded expansion has its own depth of 256. A 256-level component chain built in release on a 1 MiB stack, the deepest accepted, did not abort.
+`rest::nodes`/`render_nodes` remain for tests and panic with the same message. Search's bounded expansion has its own depth of 256.
 
-Regressions: `nodes_frames_report_a_too_deep_frame_and_continue` and `bundle_frames_skip_a_too_deep_frame_and_continue` (a frame one layer past the limit, then a shallow frame; bundle with two workers), `a_component_chain_past_the_depth_limit_fails_the_scope`, `stored_children_keep_a_too_deep_main_from_failing_the_scope`, `tree_listings_reject_a_too_deep_file_unless_depth_bounds_them`, `top_frames_rejects_sections_nested_past_the_limit`, `top_frames_ignores_deep_sections_on_a_skipped_internal_page`, `a_too_deep_file_fails_the_catalog_instead_of_aborting` and `compare_reports_a_too_deep_scope_as_an_error`. The batch tests abort the test process without the check. The check added no measurable time to `nodes --frames` over every top frame of three large local designs, with identical output.
+Regressions: the tests named `*too_deep*`, `a_component_chain_past_the_depth_limit_fails_the_scope`, `tree_listings_*` and `top_frames_*`. The batch ones abort the test process without the check, which added no measurable time on three large designs.
+
+## Build limits
+
+A style's paints are stored once but copied into every layer, used text range and (rendering) used vector region that links it, so the decoded-item limit does not see the copies: before #313 a 12 KB file took MCP past 10 GB. `rest::Limits` bounds what `rest::build` converts, in `expand::kiwi_bytes`, before converting it. Past a limit the item fails like a too-deep one.
+
+| Limit | Default | Largest in 15 local files, each built whole |
+|---|---:|---:|
+| Paints copied from linked styles, all layers together | 128 MiB | 6 MB |
+| Stored fields of one layer | 128 MiB | 1 MB |
+
+Every caller of `rest::build` shares them; a section's backdrop (`_r.sectionFills`) counts too. They are no memory cap: the JSON takes up to about 30 times the estimate, so crafted files just under a limit peaked at 1.5 to 4 GB. Not counted: the stored fields of all layers together (six layers of 2.5 million empty paints pass 10 GB in `inspect`), what instances copy from their main component (so do 4,096 instances of a layer with 2,048 paints) and text style fields.
 
 ## Completed output publication
 
@@ -61,8 +72,8 @@ Writers exclusively create a sibling `.figlens-<pid>-<counter>.part`, retry occu
 
 ## Safe verification
 
-Use small acyclic schemas/values and test-only low limits for below/exact/over depth and work boundaries, decompression byte boundaries and recovery after failure. Generated files use `TestDir`; never use private designs or regenerate the historical crash payload. The MCP integration case uses a tiny finite acyclic message chain one level over the default depth, followed by ping and a normal generated `.fig` request in the same server loop. This is synthetic integration evidence, not large-design compatibility or a guarantee that MCP can never terminate.
+Use small acyclic schemas/values and test-only low limits for below/exact/over depth and work boundaries, decompression byte boundaries and recovery after failure. Generated files use `TestDir`; never use private designs or regenerate the historical crash payload. The MCP integration case uses a tiny finite acyclic message chain one level over the default depth, followed by ping and a normal generated `.fig` request in the same server loop.
 
-Image-budget tests use tiny readers for actual/cumulative byte boundaries and a copy of the public synthetic fixture with an oversized image-directory declaration for early rejection. Check CLI, MCP recovery, offline output absence and the live original-image route without allocating a limit-sized fixture. Pi receives the existing `parse_budget_exceeded` MCP error through its discovered tools; no Pi-specific argument or adapter is needed.
+Image-budget tests use tiny readers for actual/cumulative byte boundaries and a copy of the public synthetic fixture with an oversized image-directory declaration for early rejection. Check CLI, MCP recovery, offline output absence and the live original-image route without allocating a limit-sized fixture.
 
-Run Docker Rust tests, format and Clippy, and the repository's relevant Node/Python checks. Run the unchanged doc router check; distinguish ignored local demo instructions from maintained-file failures. Record any skipped native-process or real-design end-to-end checks explicitly.
+Record any skipped native-process or real-design end-to-end checks explicitly.

@@ -1369,12 +1369,11 @@ impl<'t, 'a> Svg<'t, 'a> {
     /// background, or the fills of the sections a section is nested in (margin included).
     pub fn backdrop(mut self, n: &Json, area: Rect) -> Self {
         let mut layers = Vec::new();
-        let mut id = n["id"].as_str().unwrap_or("").to_owned();
         if n["type"] == "CANVAS" {
             let page = self
                 .tree
                 .nodes
-                .get(&id)
+                .get(n["id"].as_str().unwrap_or(""))
                 .map(|k| crate::to_json(k))
                 .unwrap_or_default();
             if page["backgroundEnabled"] == true {
@@ -1388,28 +1387,13 @@ impl<'t, 'a> Svg<'t, 'a> {
         } else if n["type"] != "SECTION" {
             return self;
         }
-        let mut sections = Vec::new();
-        while n["type"] == "SECTION"
-            && let Some(parent) = self
-                .tree
-                .nodes
-                .get(&id)
-                .and_then(|k| k.get("parentIndex")?.get("guid"))
-                .and_then(crate::guid_key)
-        {
-            let Some(node) = self.tree.nodes.get(&parent) else {
-                break;
-            };
-            if !matches!(
-                node.get("type"),
-                Some(kiwi_schema::Value::Enum(_, "SECTION"))
-            ) {
-                break;
-            }
-            sections.push(parent.clone());
-            id = parent;
-        }
-        layers.extend(crate::rest::stored_fills(self.tree, &sections));
+        layers.extend(
+            n["_r"]["sectionFills"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
         for p in layers
             .iter()
             .rev()

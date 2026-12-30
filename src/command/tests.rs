@@ -604,6 +604,178 @@ fn parse_budget_failure_is_a_tool_error_and_mcp_keeps_serving() {
 }
 
 #[test]
+fn an_oversized_linked_style_is_a_tool_error_and_mcp_keeps_serving() {
+    use kiwi_schema::{Def, DefKind, Field, Schema, TYPE_STRING, TYPE_UINT, Value as K};
+
+    let types = ["GUID", "NodeType", "Link", "Paint", "Size", "NodeChange"];
+    let def = |name: &str, kind, fields: Vec<(&str, &str, bool)>| {
+        let field = |(i, (name, ty, is_array)): (usize, (&str, &str, bool))| Field {
+            name: name.into(),
+            type_id: match ty {
+                "string" => TYPE_STRING,
+                "uint" => TYPE_UINT,
+                _ => types.iter().position(|t| *t == ty).map_or(0, |i| i as i32),
+            },
+            is_array,
+            value: if kind == DefKind::Message {
+                i as u32 + 1
+            } else {
+                i as u32
+            },
+        };
+        let fields = fields.into_iter().enumerate().map(field).collect();
+        Def::new(name.into(), kind, fields)
+    };
+    let ids = vec![("sessionID", "uint", false), ("localID", "uint", false)];
+    let kinds = ["CANVAS", "FRAME", "RECTANGLE"].map(|k| (k, "", false));
+    let schema = Schema::new(vec![
+        def("GUID", DefKind::Struct, ids),
+        def("NodeType", DefKind::Enum, kinds.into()),
+        def("Link", DefKind::Message, vec![("guid", "GUID", false)]),
+        def("Paint", DefKind::Message, vec![("name", "string", false)]),
+        def(
+            "Size",
+            DefKind::Struct,
+            vec![("x", "uint", false), ("y", "uint", false)],
+        ),
+        def(
+            "NodeChange",
+            DefKind::Message,
+            vec![
+                ("guid", "GUID", false),
+                ("type", "NodeType", false),
+                ("parentIndex", "Link", false),
+                ("size", "Size", false),
+                ("fillPaints", "Paint", true),
+                ("styleIdForFill", "Link", false),
+            ],
+        ),
+        def(
+            "Message",
+            DefKind::Message,
+            vec![("nodeChanges", "NodeChange", true)],
+        ),
+    ]);
+    let object = |name, fields: Vec<(&'static str, K<'static>)>| {
+        K::Object(name, fields.into_iter().collect())
+    };
+    let guid = |l| {
+        let ids = vec![("sessionID", K::UInt(0)), ("localID", K::UInt(l))];
+        object("GUID", ids)
+    };
+    let link = |l| object("Link", vec![("guid", guid(l))]);
+    let node = |l, kind, parent, mut more: Vec<(&'static str, K<'static>)>| {
+        let size = object("Size", vec![("x", K::UInt(4)), ("y", K::UInt(4))]);
+        more.extend([
+            ("guid", guid(l)),
+            ("type", K::Enum("NodeType", kind)),
+            ("parentIndex", link(parent)),
+            ("size", size),
+        ]);
+        object("NodeChange", more)
+    };
+    // One paint alone passes both limits, so nothing is copied before the refusal.
+    let name = K::String("n".repeat(129 << 20));
+    let data = object("Paint", vec![("name", name)]);
+    let changes = vec![
+        object(
+            "NodeChange",
+            vec![("guid", guid(0)), ("type", K::Enum("NodeType", "CANVAS"))],
+        ),
+        node(1, "FRAME", 0, vec![("styleIdForFill", link(2))]),
+        node(
+            2,
+            "RECTANGLE",
+            0,
+            vec![("fillPaints", K::Array(vec![data]))],
+        ),
+        node(3, "FRAME", 0, vec![]),
+    ];
+    let message = object("Message", vec![("nodeChanges", K::Array(changes))]);
+    let mut canvas = b"fig-kiwi".to_vec();
+    canvas.extend(106u32.to_le_bytes());
+    for raw in [schema.encode(), message.encode(&schema)] {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&raw).unwrap();
+        let compressed = encoder.finish().unwrap();
+        canvas.extend((compressed.len() as u32).to_le_bytes());
+        canvas.extend(compressed);
+    }
+    let dir = TestDir::new();
+    let file = dir.join("style.fig");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    zip.start_file("canvas.fig", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&canvas).unwrap();
+    zip.finish().unwrap();
+
+    let (svg, bundle) = (dir.join("a.svg"), dir.join("a.zip"));
+    let copied = "copied from linked color styles";
+    let calls = [
+        ("nodes", serde_json::json!({"node":"0:1"}), copied),
+        (
+            "nodes",
+            serde_json::json!({"node":"0:1","compact":true}),
+            copied,
+        ),
+        ("inspect", serde_json::json!({"node":"0:1"}), copied),
+        (
+            "export",
+            serde_json::json!({"node":"0:1","out":svg}),
+            copied,
+        ),
+        (
+            "bundle",
+            serde_json::json!({"node":"0:1","out":bundle}),
+            copied,
+        ),
+        ("nodes", serde_json::json!({"node":"0:2"}), "one layer"),
+    ];
+    let mut input = String::new();
+    for (id, (name, arguments, _)) in calls.iter().enumerate() {
+        let mut arguments = arguments.clone();
+        arguments["file"] = serde_json::json!(file);
+        input += &serde_json::json!({
+            "jsonrpc":"2.0", "id":id, "method":"tools/call",
+            "params":{"name":name,"arguments":arguments}
+        })
+        .to_string();
+        input.push('\n');
+    }
+    let after = calls.len();
+    input += &format!(
+        "{}\n{}\n",
+        serde_json::json!({"jsonrpc":"2.0","id":after,"method":"ping"}),
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":after + 1, "method":"tools/call",
+            "params":{"name":"nodes","arguments":{"file":file,"node":"0:3"}}
+        })
+    );
+    let mut output = Vec::new();
+    serve(input.as_bytes(), &mut output, &[]).unwrap();
+    let replies: Vec<serde_json::Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let ids: Vec<_> = (0..after + 2).map(|id| id.into()).collect();
+    let replies = in_request_order(&replies, &ids);
+    for ((name, _, expected), reply) in calls.iter().zip(&replies) {
+        let result = &reply["result"];
+        assert_eq!(
+            result["_meta"]["figlens"]["code"], "parse_budget_exceeded",
+            "{name}"
+        );
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(expected), "{name}: {text}");
+    }
+    assert!(!svg.exists() && !bundle.exists());
+    assert_eq!(replies[after]["result"], serde_json::json!({}));
+    assert_eq!(replies[after + 1]["result"]["isError"], false);
+}
+
+#[test]
 fn cli_and_mcp_success_results_match() {
     let fixture = Fixture::new();
     for (name, cli, arguments, expected) in [

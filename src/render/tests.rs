@@ -2276,11 +2276,11 @@ fn a_nested_section_is_exported_over_the_style_paints_of_its_parents() {
         ]),
         blobs: Vec::new().into(),
     };
+    let mut document = crate::rest::render_nodes(&tree, "1:2");
+    document["document"]["absoluteRenderBounds"] =
+        serde_json::json!({ "x": 0, "y": 0, "width": 4, "height": 4 });
     let prepared = Prepared {
-        document: serde_json::json!({ "document": {
-            "id": "1:2", "type": "SECTION",
-            "absoluteRenderBounds": { "x": 0, "y": 0, "width": 4, "height": 4 },
-        }}),
+        document,
         images: Default::default(),
     };
     let pixels = pixmap(&prepared.export_svg(&tree, 1.0).unwrap()).unwrap();
