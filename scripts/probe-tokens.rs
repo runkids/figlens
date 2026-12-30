@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let tree = figlens::Tree::new(&message);
     let parse_ms = start.elapsed().as_secs_f64() * 1000.0;
     let start = Instant::now();
-    let snapshot = figlens::variables::variables(&tree, None);
+    let snapshot = figlens::variables::variables(&tree, None)?;
     let extraction_ms = start.elapsed().as_secs_f64() * 1000.0;
     let start = Instant::now();
     let mut tokens = figlens::tokens::convert(&snapshot, &collection, &mode)?;

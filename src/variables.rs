@@ -2,16 +2,27 @@
 //! (and the variables those alias), their collections, and the ids the file cannot resolve.
 
 use serde_json::{Value as Json, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::Tree;
+use crate::expand::heap_bytes;
 use crate::rest::{
-    Vars, alias, copies, extended, guid, set_id, variable_order, variables as file_variables,
+    LIMITS, Limits, Vars, alias, extended, guid, ref_id, set_id, variable_order,
+    variables_too_large, variables_within as file_variables,
 };
+use crate::{FigError, Tree};
 
 /// Variables referenced by the REST `document` (or, without one, every local variable).
-pub fn variables(tree: &Tree, document: Option<&Json>) -> Json {
-    let vars = file_variables(tree);
+pub fn variables(tree: &Tree, document: Option<&Json>) -> Result<Json, FigError> {
+    variables_within(tree, document, LIMITS)
+}
+
+fn variables_within(
+    tree: &Tree,
+    document: Option<&Json>,
+    limits: Limits,
+) -> Result<Json, FigError> {
+    let mut held = 0;
+    let vars = file_variables(tree, &mut held, limits)?;
     let mut ids: Vec<String> = Vec::new();
     match document {
         Some(doc) => aliases(doc, &mut ids),
@@ -23,21 +34,22 @@ pub fn variables(tree: &Tree, document: Option<&Json>) -> Json {
                 .filter(|v| v["type"] == "VARIABLE" && !v["key"].is_string())
                 .collect();
             sort_by_position(&mut local);
-            for v in local {
-                push(
-                    &mut ids,
-                    guid(&v["guid"]).map(|g| format!("VariableID:{g}")),
-                );
-            }
+            let own = |v: &&Json| guid(&v["guid"]).map(|g| format!("VariableID:{g}"));
+            ids.extend(local.iter().filter_map(own));
         }
     }
-    resolve(&vars, ids)
+    resolve(&vars, ids, held, limits)
 }
 
 /// Every variable of collection `id`, local or a library's copies cached in the file, in
 /// collection order, plus the variables they alias.
-pub fn in_collection(tree: &Tree, id: &str) -> Json {
-    let vars = file_variables(tree);
+pub fn in_collection(tree: &Tree, id: &str) -> Result<Json, FigError> {
+    in_collection_within(tree, id, LIMITS)
+}
+
+fn in_collection_within(tree: &Tree, id: &str, limits: Limits) -> Result<Json, FigError> {
+    let mut held = 0;
+    let vars = file_variables(tree, &mut held, limits)?;
     let mut members: Vec<&Json> = vars
         .values()
         .flatten()
@@ -46,16 +58,13 @@ pub fn in_collection(tree: &Tree, id: &str) -> Json {
         })
         .collect();
     sort_by_position(&mut members);
-    let mut ids = Vec::new();
-    for v in members {
-        // A cached copy is bound by its library key and version, as `lookup` reads it back.
-        let own = match (v["key"].as_str(), v["version"].as_str()) {
-            (Some(key), Some(version)) => Some(format!("VariableID:{key}/{version}")),
-            _ => guid(&v["guid"]).map(|g| format!("VariableID:{g}")),
-        };
-        push(&mut ids, own);
-    }
-    resolve(&vars, ids)
+    // A cached copy is bound by its library key and version, as `resolve` reads it back.
+    let own = |v: &&Json| match (v["key"].as_str(), v["version"].as_str()) {
+        (Some(key), Some(version)) => Some(format!("VariableID:{key}/{version}")),
+        _ => guid(&v["guid"]).map(|g| format!("VariableID:{g}")),
+    };
+    let ids = members.iter().filter_map(own).collect();
+    resolve(&vars, ids, held, limits)
 }
 
 /// Sorts by `sortPosition`, which repeats between collections, then by id: `Vars` has no order
@@ -69,39 +78,94 @@ fn sort_by_position(list: &mut [&Json]) {
     });
 }
 
+/// What `rest::copies` lists first for a reference, among the nodes `new` keeps, without
+/// ordering the copies again for each one: a key can name as many as the file has nodes.
+struct Copies<'v> {
+    by_version: HashMap<(&'v str, Option<&'v str>), &'v Json>,
+    first: HashMap<&'v str, &'v Json>,
+}
+
+impl<'v> Copies<'v> {
+    fn new(vars: &'v Vars, keep: fn(&Json) -> bool) -> Copies<'v> {
+        let (mut by_version, mut first) = (HashMap::new(), HashMap::new());
+        for (id, list) in vars.iter() {
+            for v in list.iter().filter(|v| keep(v)) {
+                by_version
+                    .entry((id.as_str(), v["version"].as_str()))
+                    .or_insert(v);
+                first.entry(id.as_str()).or_insert(v);
+            }
+        }
+        Copies { by_version, first }
+    }
+
+    fn copy(&self, reference: &Json) -> Option<&'v Json> {
+        let id = ref_id(reference)?;
+        let version = reference["assetRef"]["version"].as_str();
+        let exact = self.by_version.get(&(id.as_str(), version));
+        exact.or_else(|| self.first.get(id.as_str())).copied()
+    }
+}
+
 /// The snapshots of `ids` and of every variable they alias, their collections, and the ids
-/// the file cannot resolve.
-fn resolve(vars: &Vars, mut ids: Vec<String>) -> Json {
-    let (mut found, mut missing, mut collections) = (Vec::new(), Vec::new(), Vec::<Json>::new());
-    let mut listed = HashMap::new();
+/// the file cannot resolve. Ids of other library versions can all name one variable, and its
+/// copies count on top of what is `held`.
+fn resolve(
+    vars: &Vars,
+    mut ids: Vec<String>,
+    mut held: usize,
+    limits: Limits,
+) -> Result<Json, FigError> {
+    let (mut found, mut missing, mut collections) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut listed, mut listed_ids) = (HashMap::new(), HashSet::new());
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(id.clone()));
+    let mut values = 0;
+    let variables = Copies::new(vars, |v| v["type"] == "VARIABLE");
+    let any = Copies::new(vars, |_| true);
     // Aliases can point at further aliases, so the list grows while it is read.
     let mut i = 0;
     while i < ids.len() {
         let id = ids[i].clone();
         i += 1;
-        let Some(v) = lookup(vars, &id) else {
+        let v = reference(&id).and_then(|r| variables.copy(&r));
+        values += v.map_or(0, |v| entries(v).len());
+        if values > limits.mode_values {
+            let kind = "mode values of the listed variables";
+            return Err(crate::parse::exceeded(kind, limits.mode_values));
+        }
+        // `ids`, `seen` and the output each keep the id.
+        held += 3 * (size_of::<String>() + id.len());
+        if held > limits.held {
+            return Err(variables_too_large(limits.held));
+        }
+        let Some(v) = v else {
             missing.push(json!(id));
             continue;
         };
         let snapshot = snapshot(&id, v);
-        aliases(&snapshot["valuesByMode"], &mut ids);
+        held += heap_bytes(&snapshot);
+        walk_aliases(&snapshot["valuesByMode"], &mut ids, &mut seen);
         let set = &v["variableSetID"];
         let collection_id = collection_id(set);
         // Without its collection a variable has no modes, so the plugin counts it as unresolved.
-        let Some(set_node) = copies(vars, set).into_iter().next() else {
+        let Some(set_node) = any.copy(set) else {
             missing.push(json!(id));
             continue;
         };
-        if !collections
-            .iter()
-            .any(|c| c["id"].as_str() == collection_id.as_deref())
-        {
-            collections.push(collection(collection_id.as_deref().unwrap_or(""), set_node));
+        if listed_ids.insert(collection_id.clone()) {
+            let collection = collection(collection_id.as_deref().unwrap_or(""), set_node);
+            held += heap_bytes(&collection);
+            collections.push(collection);
         }
         if let (Some(set), Some(id)) = (set_id(vars, set), collection_id) {
             listed.entry(set).or_insert(id);
         }
         found.push(snapshot);
+    }
+    // What the last id added.
+    if held > limits.held {
+        return Err(variables_too_large(limits.held));
     }
     let extensions = extensions(vars, &listed);
     let mut out =
@@ -109,7 +173,7 @@ fn resolve(vars: &Vars, mut ids: Vec<String>) -> Json {
     if !extensions.is_empty() {
         out["_figlens"] = json!({ "extendedCollections": extensions, "reason": "These collections extend a listed one; their own values are not read, so the values here are those of the collection they extend." });
     }
-    out
+    Ok(out)
 }
 
 /// The collections of the file that extend one in `listed` (set id → REST id), directly or
@@ -192,20 +256,14 @@ pub fn diff(ours: &Json, plugin: &Json) -> Vec<String> {
     lines
 }
 
-fn push(ids: &mut Vec<String>, id: Option<String>) {
-    if let Some(id) = id.filter(|id| !ids.contains(id)) {
-        ids.push(id);
-    }
-}
-
 /// Every `VARIABLE_ALIAS` id under `v`, once each, appended to `ids` in first-seen order.
 pub(crate) fn aliases(v: &Json, ids: &mut Vec<String>) {
     // A set keeps thousands of distinct aliases linear.
-    let mut seen: std::collections::HashSet<String> = ids.iter().cloned().collect();
+    let mut seen: HashSet<String> = ids.iter().cloned().collect();
     walk_aliases(v, ids, &mut seen);
 }
 
-fn walk_aliases(v: &Json, ids: &mut Vec<String>, seen: &mut std::collections::HashSet<String>) {
+fn walk_aliases(v: &Json, ids: &mut Vec<String>, seen: &mut HashSet<String>) {
     match v {
         Json::Array(a) => a.iter().for_each(|x| walk_aliases(x, ids, seen)),
         Json::Object(o) => {
@@ -221,14 +279,7 @@ fn walk_aliases(v: &Json, ids: &mut Vec<String>, seen: &mut std::collections::Ha
     }
 }
 
-/// The kiwi variable a REST id names: `VariableID:<guid>` or `VariableID:<key>/<version>`.
-fn lookup<'v>(vars: &'v Vars, id: &str) -> Option<&'v Json> {
-    copies(vars, &reference(id)?)
-        .into_iter()
-        .find(|v| v["type"] == "VARIABLE")
-}
-
-/// The kiwi reference of a REST variable id.
+/// The kiwi reference of a REST variable id: `VariableID:<guid>` or `VariableID:<key>/<version>`.
 pub(crate) fn reference(id: &str) -> Option<Json> {
     let id = id.strip_prefix("VariableID:")?;
     Some(match id.split_once('/') {
@@ -248,11 +299,15 @@ fn collection_id(set: &Json) -> Option<String> {
     }
 }
 
+/// A kiwi variable's stored value of each mode.
+fn entries(v: &Json) -> &[Json] {
+    let entries = v["variableDataValues"]["entries"].as_array();
+    entries.map_or(&[], Vec::as_slice)
+}
+
 fn snapshot(id: &str, v: &Json) -> Json {
-    let values: serde_json::Map<String, Json> = v["variableDataValues"]["entries"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let values: serde_json::Map<String, Json> = entries(v)
+        .iter()
         .filter_map(|e| Some((guid(&e["modeID"])?, value(&e["variableData"]))))
         .collect();
     let mut out = json!({
@@ -432,8 +487,8 @@ mod tests {
             blobs: Vec::new().into(),
         };
         let id = "VariableCollectionId:sk/9:9";
-        assert_eq!(variables(&tree, None)["collections"], json!([]));
-        let snapshot = in_collection(&tree, id);
+        assert_eq!(variables(&tree, None).unwrap()["collections"], json!([]));
+        let snapshot = in_collection(&tree, id).unwrap();
         assert_eq!(snapshot["variables"][0]["id"], "VariableID:vk/3:4");
         let tokens = crate::tokens::convert(&snapshot, id, "1:2").unwrap();
         assert_eq!(tokens["color"]["text"]["brand"]["$type"], "color");
@@ -501,14 +556,227 @@ mod tests {
         // Each call builds its own hash map, so an order left to the map shows up here.
         for _ in 0..20 {
             assert_eq!(
-                ids(variables(&tree, None)),
+                ids(variables(&tree, None).unwrap()),
                 ["1:9", "1:10", "1:7", "1:8", "1:5", "1:6"]
             );
             assert_eq!(
-                ids(in_collection(&tree, "VariableCollectionId:1:1")),
+                ids(in_collection(&tree, "VariableCollectionId:1:1").unwrap()),
                 ["1:10", "1:8", "1:5", "1:6"]
             );
         }
+    }
+
+    /// A file with one page holding `nodes`, whose guids are 1:1, 1:2 and so on.
+    fn with_page<T>(nodes: &[kiwi_schema::Value<'static>], read: impl FnOnce(&Tree) -> T) -> T {
+        let page = node("CANVAS", 0, vec![]);
+        let ids: Vec<String> = (1..=nodes.len()).map(|i| format!("1:{i}")).collect();
+        let mut stored: HashMap<_, _> = ids.iter().cloned().zip(nodes).collect();
+        stored.insert("0:1".into(), &page);
+        read(&Tree {
+            nodes: stored.into(),
+            children: [("0:0".into(), vec!["0:1".into()]), ("0:1".into(), ids)].into(),
+            blobs: Vec::new().into(),
+        })
+    }
+
+    fn object(
+        fields: Vec<(&'static str, kiwi_schema::Value<'static>)>,
+    ) -> kiwi_schema::Value<'static> {
+        kiwi_schema::Value::Object("Test", fields.into_iter().collect())
+    }
+
+    fn local(l: u32) -> kiwi_schema::Value<'static> {
+        use kiwi_schema::Value as K;
+        object(vec![("sessionID", K::UInt(1)), ("localID", K::UInt(l))])
+    }
+
+    fn text(v: &str) -> kiwi_schema::Value<'static> {
+        kiwi_schema::Value::String(v.to_owned())
+    }
+
+    fn node(
+        kind: &'static str,
+        l: u32,
+        more: Vec<(&'static str, kiwi_schema::Value<'static>)>,
+    ) -> kiwi_schema::Value<'static> {
+        let mut fields = vec![
+            ("type", kiwi_schema::Value::Enum("NodeType", kind)),
+            ("guid", local(l)),
+        ];
+        fields.extend(more);
+        object(fields)
+    }
+
+    /// A variable of set 1:1 with one value per mode.
+    fn variable(
+        l: u32,
+        values: Vec<(&'static str, kiwi_schema::Value<'static>)>,
+        more: Vec<(&'static str, kiwi_schema::Value<'static>)>,
+    ) -> kiwi_schema::Value<'static> {
+        use kiwi_schema::Value as K;
+        let entry = |(i, (kind, value)): (usize, (&'static str, K<'static>))| {
+            let field = if kind == "ALIAS" {
+                "alias"
+            } else {
+                "textValue"
+            };
+            let data = vec![
+                ("dataType", K::Enum("DataType", kind)),
+                ("value", object(vec![(field, value)])),
+            ];
+            object(vec![
+                ("modeID", local(i as u32 + 100)),
+                ("variableData", object(data)),
+            ])
+        };
+        let entries = K::Array(values.into_iter().enumerate().map(entry).collect());
+        let mut fields = vec![
+            ("variableSetID", object(vec![("guid", local(1))])),
+            ("variableDataValues", object(vec![("entries", entries)])),
+        ];
+        fields.extend(more);
+        node("VARIABLE", l, fields)
+    }
+
+    fn library(version: &str) -> kiwi_schema::Value<'static> {
+        object(vec![(
+            "assetRef",
+            object(vec![("key", text("k")), ("version", text(version))]),
+        )])
+    }
+
+    fn keyed(version: &str) -> Vec<(&'static str, kiwi_schema::Value<'static>)> {
+        vec![("key", text("k")), ("version", text(version))]
+    }
+
+    #[test]
+    fn a_library_id_names_the_copy_of_its_version_or_else_the_first() {
+        let set = |l, version| {
+            let mut fields = keyed(version);
+            fields.push(("name", text(version)));
+            node("VARIABLE_SET", l, fields)
+        };
+        let named = |l, name: &str, version| {
+            let mut fields = keyed(version);
+            fields.push(("name", text(name)));
+            variable(l, vec![], fields)
+        };
+        let aliases = ["9:2", "9:7", "9:1"].map(|v| ("ALIAS", library(v)));
+        let nodes = [
+            set(1, "8:8"),
+            // A set can carry the key too; a variable id never names it.
+            set(2, "9:2"),
+            named(3, "first", "9:1"),
+            named(4, "second", "9:2"),
+            named(5, "again", "9:2"),
+            variable(6, aliases.into(), vec![]),
+        ];
+        with_page(&nodes, |tree| {
+            let found = variables(tree, None).unwrap();
+            let names: Vec<_> = found["variables"].as_array().unwrap()[1..]
+                .iter()
+                .map(|v| (v["id"].as_str().unwrap(), v["name"].as_str().unwrap()))
+                .collect();
+            let expected = [
+                ("VariableID:k/9:2", "second"),
+                ("VariableID:k/9:7", "first"),
+                ("VariableID:k/9:1", "first"),
+            ];
+            assert_eq!(names, expected);
+            assert_eq!(found["collections"].as_array().unwrap().len(), 1);
+            assert_eq!(found["missingVariables"], json!([]));
+        });
+    }
+
+    #[test]
+    fn listing_variables_stops_at_its_limits() {
+        const SIZE: usize = 100_000;
+        let long = || text(&"n".repeat(SIZE));
+        let set = || node("VARIABLE_SET", 1, vec![]);
+        let limits = |held| Limits { held, ..LIMITS };
+        let whole = |tree: &Tree, held| variables_within(tree, None, limits(held));
+        // The file's variables count whole, a library's twice, also when none is listed.
+        let mut unread = keyed("9:1");
+        unread.push(("unread", long()));
+        with_page(&[set(), variable(2, vec![], unread)], |tree| {
+            let few = whole(tree, 2 * SIZE).unwrap_err().to_string();
+            assert!(few.contains("memory of the file's variables"), "{few}");
+            assert_eq!(whole(tree, 3 * SIZE).unwrap()["variables"], json!([]));
+            let id = "VariableCollectionId:1:1";
+            assert!(in_collection_within(tree, id, limits(2 * SIZE)).is_err());
+            assert!(in_collection_within(tree, id, limits(3 * SIZE)).is_ok());
+        });
+        // So does each copy in the output: here ten versions name one stored variable.
+        let fan = || (0..10).map(|i| ("ALIAS", library(&format!("9:{i}"))));
+        let nodes = [
+            set(),
+            variable(2, fan().collect(), vec![]),
+            variable(
+                3,
+                vec![("STRING", long()), ("STRING", long())],
+                keyed("9:1"),
+            ),
+        ];
+        with_page(&nodes, |tree| {
+            assert!(whole(tree, 23 * SIZE).is_err());
+            let all = whole(tree, 25 * SIZE).unwrap();
+            assert_eq!(all["variables"].as_array().unwrap().len(), 11);
+            // The copies stop at the limit, before the rest are made and their values read.
+            let both = Limits {
+                held: 7 * SIZE,
+                mode_values: 29,
+                ..LIMITS
+            };
+            let early = variables_within(tree, None, both).unwrap_err().to_string();
+            assert!(early.contains("memory of the file's variables"), "{early}");
+            // The variables a document binds as well.
+            let bound = json!([alias_to("VariableID:1:2")]);
+            let bound = |held| variables_within(tree, Some(&bound), limits(held));
+            assert!(bound(23 * SIZE).is_err() && bound(25 * SIZE).is_ok());
+            // Their values are also read again for each: ten here, and two for each version.
+            let read = |mode_values| {
+                variables_within(
+                    tree,
+                    None,
+                    Limits {
+                        mode_values,
+                        ..LIMITS
+                    },
+                )
+            };
+            let few = read(29).unwrap_err().to_string();
+            assert!(few.contains("mode values of the listed variables"), "{few}");
+            assert!(read(30).is_ok());
+        });
+        // And a collection's modes for each id it is listed under.
+        let named = vec![(
+            "variableSetModes",
+            kiwi_schema::Value::Array(vec![object(vec![("name", long())])]),
+        )];
+        let mut stored = named.clone();
+        stored.extend(keyed("8:8"));
+        let in_version = |l| {
+            node(
+                "VARIABLE",
+                l,
+                vec![("variableSetID", library(&format!("8:{l}")))],
+            )
+        };
+        let mut nodes = vec![node("VARIABLE_SET", 1, stored)];
+        nodes.extend((2..12).map(in_version));
+        with_page(&nodes, |tree| {
+            assert!(whole(tree, 11 * SIZE).is_err() && whole(tree, 13 * SIZE).is_ok());
+        });
+        // An id the file cannot resolve is kept as well.
+        with_page(&[set()], |tree| {
+            let missing = json!([alias_to(&"n".repeat(SIZE))]);
+            let missing = |held| variables_within(tree, Some(&missing), limits(held));
+            assert!(missing(2 * SIZE).is_err() && missing(4 * SIZE).is_ok());
+        });
+    }
+
+    fn alias_to(id: &str) -> Json {
+        json!({ "type": "VARIABLE_ALIAS", "id": id })
     }
 
     #[test]

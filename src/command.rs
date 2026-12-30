@@ -736,7 +736,7 @@ impl Command {
                     }
                     None => None,
                 };
-                pretty(variables(tree, doc.as_ref().map(|d| &d["document"])))
+                pretty(variables(tree, doc.as_ref().map(|d| &d["document"]))?)
             }
             Self::Tokens {
                 collection,
@@ -748,10 +748,10 @@ impl Command {
                 // the local snapshot cannot tell them apart: it also holds what local aliases reach.
                 let local = !collection.contains('/');
                 let snapshot = if local {
-                    variables(tree, None)
+                    variables(tree, None)?
                 } else {
                     // From the library's copies cached in this file.
-                    figlens::variables::in_collection(tree, &collection)
+                    figlens::variables::in_collection(tree, &collection)?
                 };
                 let mut tokens =
                     figlens::tokens::convert_mapped(&snapshot, &collection, &mode, &alias_modes)?;

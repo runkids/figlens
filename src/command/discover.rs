@@ -25,11 +25,16 @@ struct Detail {
 }
 
 impl Detail {
-    fn new(tree: &Tree, document: &Value, full_text: bool, colors: bool) -> Self {
-        Self {
+    fn new(
+        tree: &Tree,
+        document: &Value,
+        full_text: bool,
+        colors: bool,
+    ) -> Result<Self, figlens::FigError> {
+        Ok(Self {
             full_text,
-            colors: colors.then(|| variable_names(tree, document)),
-        }
+            colors: colors.then(|| variable_names(tree, document)).transpose()?,
+        })
     }
 
     fn text_chars(&self) -> usize {
@@ -227,7 +232,7 @@ pub fn inspect(
         .map(|other| figlens::states::compare_variants(tree, id, other, fig))
         .transpose()?;
     let (doc, path) = figlens::rest::resolve_nodes_with_path(tree, id, images)?;
-    let detail = Detail::new(tree, &doc["document"], full_text, colors);
+    let detail = Detail::new(tree, &doc["document"], full_text, colors)?;
     let mut result = inspect_document(&doc["document"], depth, &detail);
     result["path"] = path;
     if let Some(semantics) = doc["_figlens"].get("semantics") {
@@ -271,7 +276,7 @@ pub fn inspect_flat(
         return Err("--depth takes 0-10 for inspect".into());
     }
     let doc = figlens::rest::resolve_nodes(tree, id)?;
-    let detail = Detail::new(tree, &doc["document"], full_text, colors);
+    let detail = Detail::new(tree, &doc["document"], full_text, colors)?;
     let root = &doc["document"]["absoluteBoundingBox"];
     let origin = (
         root["x"].as_f64().unwrap_or(0.0),
@@ -292,13 +297,18 @@ pub fn inspect_flat(
 }
 
 /// Names of the variables the subtree binds, by REST id.
-fn variable_names(tree: &Tree, document: &Value) -> HashMap<String, String> {
-    figlens::variables::variables(tree, Some(document))["variables"]
+fn variable_names(
+    tree: &Tree,
+    document: &Value,
+) -> Result<HashMap<String, String>, figlens::FigError> {
+    let variables = figlens::variables::variables(tree, Some(document))?;
+    let names = variables["variables"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|v| Some((v["id"].as_str()?.to_owned(), v["name"].as_str()?.to_owned())))
-        .collect()
+        .collect();
+    Ok(names)
 }
 
 /// `id TYPE "name" @x,y WxH` (position relative to the inspected root), then whichever of

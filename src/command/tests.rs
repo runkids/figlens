@@ -627,7 +627,7 @@ fn an_oversized_linked_style_is_a_tool_error_and_mcp_keeps_serving() {
         Def::new(name.into(), kind, fields)
     };
     let ids = vec![("sessionID", "uint", false), ("localID", "uint", false)];
-    let kinds = ["CANVAS", "FRAME", "RECTANGLE"].map(|k| (k, "", false));
+    let kinds = ["CANVAS", "FRAME", "RECTANGLE", "VARIABLE"].map(|k| (k, "", false));
     let schema = Schema::new(vec![
         def("GUID", DefKind::Struct, ids),
         def("NodeType", DefKind::Enum, kinds.into()),
@@ -677,40 +677,47 @@ fn an_oversized_linked_style_is_a_tool_error_and_mcp_keeps_serving() {
     // One paint alone passes both limits, so nothing is copied before the refusal.
     let name = K::String("n".repeat(129 << 20));
     let data = object("Paint", vec![("name", name)]);
-    let changes = vec![
+    let page = || {
         object(
             "NodeChange",
             vec![("guid", guid(0)), ("type", K::Enum("NodeType", "CANVAS"))],
-        ),
+        )
+    };
+    let paints = || vec![("fillPaints", K::Array(vec![data.clone()]))];
+    let changes = vec![
+        page(),
         node(1, "FRAME", 0, vec![("styleIdForFill", link(2))]),
-        node(
-            2,
-            "RECTANGLE",
-            0,
-            vec![("fillPaints", K::Array(vec![data]))],
-        ),
+        node(2, "RECTANGLE", 0, paints()),
         node(3, "FRAME", 0, vec![]),
     ];
-    let message = object("Message", vec![("nodeChanges", K::Array(changes))]);
-    let mut canvas = b"fig-kiwi".to_vec();
-    canvas.extend(106u32.to_le_bytes());
-    for raw in [schema.encode(), message.encode(&schema)] {
-        let mut encoder =
-            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(&raw).unwrap();
-        let compressed = encoder.finish().unwrap();
-        canvas.extend((compressed.len() as u32).to_le_bytes());
-        canvas.extend(compressed);
-    }
     let dir = TestDir::new();
-    let file = dir.join("style.fig");
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
-    zip.start_file("canvas.fig", zip::write::SimpleFileOptions::default())
-        .unwrap();
-    zip.write_all(&canvas).unwrap();
-    zip.finish().unwrap();
+    let write = |name, changes| {
+        let message = object("Message", vec![("nodeChanges", K::Array(changes))]);
+        let mut canvas = b"fig-kiwi".to_vec();
+        canvas.extend(106u32.to_le_bytes());
+        for raw in [schema.encode(), message.encode(&schema)] {
+            let mut encoder =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(&raw).unwrap();
+            let compressed = encoder.finish().unwrap();
+            canvas.extend((compressed.len() as u32).to_le_bytes());
+            canvas.extend(compressed);
+        }
+        let file = dir.join(name);
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        zip.start_file("canvas.fig", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&canvas).unwrap();
+        zip.finish().unwrap();
+        file
+    };
+    let file = write("style.fig", changes);
+    let canvas = node(1, "CANVAS", 0, vec![]);
+    let variables = vec![page(), canvas, node(2, "VARIABLE", 1, paints())];
+    let variables = write("variables.fig", variables);
 
     let (svg, bundle) = (dir.join("a.svg"), dir.join("a.zip"));
+    let tokens = dir.join("a.tokens.json");
     let copied = "copied from linked styles";
     let calls = [
         ("nodes", serde_json::json!({"node":"0:1"}), copied),
@@ -731,11 +738,30 @@ fn an_oversized_linked_style_is_a_tool_error_and_mcp_keeps_serving() {
             copied,
         ),
         ("nodes", serde_json::json!({"node":"0:2"}), "one layer"),
+        (
+            "variables",
+            serde_json::json!({"file":variables}),
+            "one layer",
+        ),
+        (
+            "variables",
+            serde_json::json!({"file":variables,"format":"dtcg","out":tokens,
+                "collection":"VariableCollectionId:0:5","mode":"0:6"}),
+            "one layer",
+        ),
+        (
+            "variables",
+            serde_json::json!({"file":variables,"format":"dtcg","out":tokens,
+                "collection":"VariableCollectionId:k/1:2","mode":"0:6"}),
+            "one layer",
+        ),
     ];
     let mut input = String::new();
     for (id, (name, arguments, _)) in calls.iter().enumerate() {
         let mut arguments = arguments.clone();
-        arguments["file"] = serde_json::json!(file);
+        if arguments["file"].is_null() {
+            arguments["file"] = serde_json::json!(file);
+        }
         input += &serde_json::json!({
             "jsonrpc":"2.0", "id":id, "method":"tools/call",
             "params":{"name":name,"arguments":arguments}
@@ -770,7 +796,7 @@ fn an_oversized_linked_style_is_a_tool_error_and_mcp_keeps_serving() {
         let text = result["content"][0]["text"].as_str().unwrap();
         assert!(text.contains(expected), "{name}: {text}");
     }
-    assert!(!svg.exists() && !bundle.exists());
+    assert!(!svg.exists() && !bundle.exists() && !tokens.exists());
     assert_eq!(replies[after]["result"], serde_json::json!({}));
     assert_eq!(replies[after + 1]["result"]["isError"], false);
 }

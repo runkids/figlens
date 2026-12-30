@@ -196,7 +196,7 @@ fn data(tree: &Tree, file: &Path, id: &str, image: bool) -> Result<Value> {
         None
     };
     Ok(
-        json!({"nodes":doc,"area":area,"geometry":geometry,"paths":paths,"interactions":prototype,"variables":crate::variables::variables(tree,Some(p.node())),"assets":assets,"coverage":coverage,
+        json!({"nodes":doc,"area":area,"geometry":geometry,"paths":paths,"interactions":prototype,"variables":crate::variables::variables(tree,Some(p.node()))?,"assets":assets,"coverage":coverage,
         "image":png.map(|b|format!("data:image/png;base64,{}",render::base64(&b)))}),
     )
 }

@@ -290,25 +290,31 @@ pub(crate) fn style_id(tree: &Tree, styles: &Styles, r: &Json) -> Option<String>
 /// a component's layers once, however many copies are taken, and leaves room for a single layer
 /// whose JSON needs gigabytes.
 #[derive(Clone, Copy)]
-struct Limits {
+pub(crate) struct Limits {
     /// `expand::kiwi_bytes` of the paints and effects copied from linked styles, all layers
     /// together.
-    style_copies: usize,
+    pub(crate) style_copies: usize,
     /// `expand::kiwi_bytes` of the stored fields of one layer.
-    layer: usize,
-    /// `expand::heap_bytes` of the JSON all layers hold at once, expanded ones included.
-    held: usize,
+    pub(crate) layer: usize,
+    /// `expand::heap_bytes` of the JSON all layers hold at once, expanded ones included; or of
+    /// the variables a file stores and those its `variables` output lists.
+    pub(crate) held: usize,
     /// `expand::Bounds` of the instance expansion.
-    expand_work: usize,
-    expand_bytes: usize,
+    pub(crate) expand_work: usize,
+    pub(crate) expand_bytes: usize,
+    /// Mode values read to list variables. Each is stored once, but ids of several library
+    /// versions can name one variable.
+    pub(crate) mode_values: usize,
 }
 
-const LIMITS: Limits = Limits {
+pub(crate) const LIMITS: Limits = Limits {
     style_copies: 128 * 1024 * 1024,
     layer: 128 * 1024 * 1024,
     held: 2 * 1024 * 1024 * 1024,
     expand_work: 128_000_000,
     expand_bytes: 4 * 1024 * 1024 * 1024,
+    // Above what a file can store under the decoded-item limit, so only repeats reach it.
+    mode_values: 10_000_000,
 };
 
 /// Like `parse::exceeded`, for limits a smaller scope stays under.
@@ -319,6 +325,11 @@ fn too_large(kind: &str, limit: usize) -> crate::FigError {
             "parse budget exceeded: {kind} (limit {limit}); select a smaller node, or report this limit for review"
         ),
     )
+}
+
+/// Every node of the file needs them, so a smaller one would not help.
+pub(crate) fn variables_too_large(limit: usize) -> crate::FigError {
+    crate::parse::exceeded("estimated memory of the file's variables", limit)
 }
 
 fn held_too_large(limit: usize) -> crate::FigError {
@@ -620,25 +631,13 @@ fn parent_id(tree: &Tree, id: &str) -> Option<String> {
     crate::guid_key(p).filter(|p| tree.nodes.contains_key(p))
 }
 
-/// The file's variables and their sets, for readers that build no document.
-pub(crate) fn variables(tree: &Tree) -> Vars {
-    let unlimited = Limits {
-        layer: usize::MAX,
-        held: usize::MAX,
-        ..LIMITS
-    };
-    variables_within(tree, &mut 0, unlimited).expect("nothing is over an absent limit")
-}
-
 /// Figma keeps variables and their sets, local or imported from libraries, at the top of a canvas.
-/// A build keeps them all, so they count as `held`.
-fn variables_within(
+/// Their reader keeps them all, so they count as `held`.
+pub(crate) fn variables_within(
     tree: &Tree,
     held: &mut usize,
     limits: Limits,
 ) -> Result<Vars, crate::FigError> {
-    // Every node of the file needs them, so a smaller one would not help.
-    let over = |limit| crate::parse::exceeded("estimated memory of the file's variables", limit);
     let mut out = HashMap::<String, Vec<Json>>::new();
     for canvas in tree.children.get("0:0").into_iter().flatten() {
         for id in tree.children.get(canvas).into_iter().flatten() {
@@ -646,12 +645,12 @@ fn variables_within(
             if !kind.is_some_and(|t| t.starts_with("VARIABLE")) {
                 continue;
             }
-            check(&[tree.nodes[id]], *held, limits, over)?;
+            check(&[tree.nodes[id]], *held, limits, variables_too_large)?;
             let node = to_json(tree.nodes[id]);
             let copies = 1 + usize::from(node["key"].is_string());
             *held += copies * (size_of::<Json>() + heap_bytes(&node));
             if *held > limits.held {
-                return Err(over(limits.held));
+                return Err(variables_too_large(limits.held));
             }
             if let Some(key) = node["key"].as_str() {
                 out.entry(key.to_owned()).or_default().push(node.clone());
@@ -663,7 +662,7 @@ fn variables_within(
 }
 
 /// A local guid or library key reference, as a `Vars` key.
-fn ref_id(r: &Json) -> Option<String> {
+pub(crate) fn ref_id(r: &Json) -> Option<String> {
     r["assetRef"]["key"]
         .as_str()
         .map(str::to_owned)
@@ -4687,7 +4686,7 @@ mod tests {
             let tree = Tree::new(&message);
             let doc = self::nodes(&tree, "1:70");
             let named =
-                crate::variables::variables(&tree, Some(&doc["document"]))["_figlens"]["extendedCollections"]
+                crate::variables::variables(&tree, Some(&doc["document"])).unwrap()["_figlens"]["extendedCollections"]
                     [0]["name"]
                     .clone();
             let items = doc["_figlens"]["handoffDiagnostics"]["items"].clone();
@@ -4789,7 +4788,7 @@ mod tests {
         let tree = Tree::new(&message);
         let id = |l: u64| format!("VariableCollectionId:1:{l}");
         assert_eq!(
-            crate::variables::variables(&tree, None)["_figlens"]["extendedCollections"],
+            crate::variables::variables(&tree, None).unwrap()["_figlens"]["extendedCollections"],
             json!([
                 { "id": id(30), "name": "Brand", "parentCollectionId": id(10) },
                 { "id": id(50), "name": "Sub", "parentCollectionId": id(30) },

@@ -210,7 +210,7 @@ pub fn write_with_states(
         || document["name"].as_str().unwrap_or("").to_owned(),
         str::to_owned,
     );
-    let vars = variables(tree, Some(document));
+    let vars = variables(tree, Some(document))?;
     let plan = plan(document);
 
     // Original image bytes, also needed for rendering.
