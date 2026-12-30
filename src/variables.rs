@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::expand::heap_bytes;
 use crate::rest::{
     LIMITS, Limits, Vars, alias, extended, guid, ref_id, set_id, variable_order,
-    variables_too_large, variables_within as file_variables,
+    variables_within as file_variables,
 };
 use crate::{FigError, Tree};
 
@@ -107,6 +107,11 @@ impl<'v> Copies<'v> {
     }
 }
 
+/// The file's own variables fit, so its nodes can still be read.
+fn listing_too_large(limit: usize) -> FigError {
+    crate::parse::exceeded("estimated memory of the listed variables", limit)
+}
+
 /// The snapshots of `ids` and of every variable they alias, their collections, and the ids
 /// the file cannot resolve. Ids of other library versions can all name one variable, and its
 /// copies count on top of what is `held`.
@@ -137,7 +142,7 @@ fn resolve(
         // `ids`, `seen` and the output each keep the id.
         held += 3 * (size_of::<String>() + id.len());
         if held > limits.held {
-            return Err(variables_too_large(limits.held));
+            return Err(listing_too_large(limits.held));
         }
         let Some(v) = v else {
             missing.push(json!(id));
@@ -165,7 +170,7 @@ fn resolve(
     }
     // What the last id added.
     if held > limits.held {
-        return Err(variables_too_large(limits.held));
+        return Err(listing_too_large(limits.held));
     }
     let extensions = extensions(vars, &listed);
     let mut out =
@@ -728,7 +733,7 @@ mod tests {
                 ..LIMITS
             };
             let early = variables_within(tree, None, both).unwrap_err().to_string();
-            assert!(early.contains("memory of the file's variables"), "{early}");
+            assert!(early.contains("memory of the listed variables"), "{early}");
             // The variables a document binds as well.
             let bound = json!([alias_to("VariableID:1:2")]);
             let bound = |held| variables_within(tree, Some(&bound), limits(held));

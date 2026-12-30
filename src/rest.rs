@@ -313,7 +313,7 @@ pub(crate) const LIMITS: Limits = Limits {
     held: 2 * 1024 * 1024 * 1024,
     expand_work: 128_000_000,
     expand_bytes: 4 * 1024 * 1024 * 1024,
-    // Above what a file can store under the decoded-item limit, so only repeats reach it.
+    // A stored value is over ten decoded items, so only repeats come near this.
     mode_values: 10_000_000,
 };
 
@@ -328,7 +328,7 @@ fn too_large(kind: &str, limit: usize) -> crate::FigError {
 }
 
 /// Every node of the file needs them, so a smaller one would not help.
-pub(crate) fn variables_too_large(limit: usize) -> crate::FigError {
+fn variables_too_large(limit: usize) -> crate::FigError {
     crate::parse::exceeded("estimated memory of the file's variables", limit)
 }
 

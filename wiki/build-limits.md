@@ -13,7 +13,7 @@ The file stores a style's paints or effects, or a component's layers, once, but 
 | `held`: what the build holds at once: layers, instance expansion, variables | `heap_bytes` | 2 GiB | 833 MB, or 1,687 MB with render input |
 | `expand_work`: steps expanding instances | `Bounds::work` | 128 million | 11.7 million |
 | `expand_bytes`: bytes copied while expanding | `Bounds::bytes` | 4 GiB | 676 MB |
-| `mode_values`: mode values read to list variables | entries | 10 million | 170 |
+| `mode_values`: mode values read to list variables | entries | 10 million | 170, listing a whole file |
 
 Past a limit the build stops and the item fails with `parse_budget_exceeded`, like a too-deep one: MCP keeps serving and `--frames` reports the item and continues. Pi, OpenCode and OMP receive that MCP error through their discovered tools and need no change. `nodes --compact` keeps its own, lower expansion limits.
 
@@ -27,7 +27,7 @@ Past a limit the build stops and the item fails with `parse_budget_exceeded`, li
 - What is read and dropped, such as a component's property definitions, is measured but not counted. The names of the linked styles and components that a result lists are not counted.
 - A node over the layer limit also fails the nodes that need it: its children, instances of it, and every node of the file for a variable.
 - `compare` expands under the same limits with `rest::expand_every`, which also expands instances whose stored children REST output uses instead.
-- `variables` in every form counts, as `held`, all variables of the file (a library's twice, under its id and its key) and then what it lists. A file stores a library variable once, but every id with another version of its key falls back to it and lists a copy: 121 KB took MCP past 10 GB. Such ids also read the same values again without output growing, so `mode_values` bounds that; a file cannot store as many under the decoded-item limit.
+- `variables` in every form counts, as `held`, all variables of the file (a library's twice, under its id and its key) and then what it lists. A file stores a library variable once, but every id with another version of its key falls back to it and lists a copy: 17 KB took MCP past 10 GB. Such ids also read the same values again without output growing, so `mode_values` bounds that; a file that stores 1.2 million values is already over the decoded-item limit. Past the limit while listing, the error names the listed variables, and nodes of the file still build.
 - Look a reference up with `Copies` when listing many: `rest::copies` orders all copies of a key each time, and one key can name as many as the file has nodes.
 
 Tests: `listing_variables_stops_at_its_limits` (in `src/variables.rs`) checks both limits on what is read and listed; `a_build_stops_at_its_limits_before_it_copies` checks each copy site exactly at and one byte under a low limit; `a_build_counts_what_all_its_layers_and_instances_hold` and `a_build_counts_the_fields_the_expansion_and_the_text_rows_it_holds` find the least `held` a scope needs; `a_build_counts_the_overrides_the_variables_and_the_surroundings_it_keeps` covers the rest of `held`; `every_stored_node_a_build_reads_is_measured_first` covers what is read and dropped; `an_expansion_stops_at_its_limits` uses components that would expand to 2^60 layers; `an_oversized_linked_style_is_a_tool_error_and_mcp_keeps_serving` runs the tools at the default limits.
