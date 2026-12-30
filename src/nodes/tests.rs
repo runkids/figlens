@@ -442,7 +442,7 @@ fn message_nodes<'a>(message: &'a Value<'a>) -> impl Iterator<Item = (String, &'
         .filter_map(|node| Some((guid_key(node.get("guid")?)?, node)))
 }
 
-fn png(red: u8) -> Vec<u8> {
+pub(crate) fn png(red: u8) -> Vec<u8> {
     let mut image = resvg::tiny_skia::Pixmap::new(2, 2).unwrap();
     image.fill(resvg::tiny_skia::Color::from_rgba8(red, 0, 0, 255));
     image.encode_png().unwrap()
@@ -451,7 +451,7 @@ fn png(red: u8) -> Vec<u8> {
 /// A file with the field names of 2022: text layouts in `textData`, style links as bare guids,
 /// images among the blobs. After `spare` unused blobs come a glyph, a full image and the reduced
 /// copy of another.
-fn old_document(spare: u32) -> Document {
+pub(crate) fn old_document(spare: u32) -> Document {
     let layout = |characters| {
         let position = obj(
             "Vector",
@@ -606,7 +606,7 @@ fn old_document(spare: u32) -> Document {
 }
 
 /// The bytes of `document` as Figma saved them before it used zip.
-fn bare(document: &Document) -> Vec<u8> {
+pub(crate) fn bare(document: &Document) -> Vec<u8> {
     use std::io::Write;
     let mut file = b"fig-kiwi".to_vec();
     file.extend(10_u32.to_le_bytes());

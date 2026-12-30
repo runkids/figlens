@@ -68,6 +68,20 @@ fn live_original_image_route_obeys_the_image_budget() {
     );
     assert!(revision.respond("catalog").is_ok());
 }
+
+#[test]
+fn live_original_image_route_reads_a_file_saved_without_zip() {
+    use crate::nodes::tests::{bare, old_document, png};
+    let dir = crate::test_support::TestDir::new();
+    let file = dir.join("old.fig");
+    fs::write(&file, bare(&old_document(0))).unwrap();
+    let doc = Document::open(&file).unwrap();
+    let message = doc.message().unwrap();
+    let route = format!("asset/1/1:1/{}", "aa".repeat(20));
+    let image = served_file(&file, &Tree::new(&message), |r| r.respond(&route).unwrap());
+    assert_eq!(image, ("image/png", png(10)));
+}
+
 fn served<T>(check: impl FnOnce(&Revision) -> T) -> T {
     let file = Path::new("examples/first-success/design.fig");
     let doc = staged(file).unwrap().0;
@@ -76,7 +90,10 @@ fn served<T>(check: impl FnOnce(&Revision) -> T) -> T {
 }
 
 fn served_tree<T>(tree: &Tree, check: impl FnOnce(&Revision) -> T) -> T {
-    let file = Path::new("examples/first-success/design.fig");
+    served_file(Path::new("examples/first-success/design.fig"), tree, check)
+}
+
+fn served_file<T>(file: &Path, tree: &Tree, check: impl FnOnce(&Revision) -> T) -> T {
     let (_, version, source) = staged(file).unwrap();
     let dir = crate::test_support::TestDir::new();
     let revision = Revision {

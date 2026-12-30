@@ -245,4 +245,4 @@ impl<'a> From<Vec<&'a Value<'a>>> for Blobs<'a> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
