@@ -64,10 +64,10 @@ Each feature has a node count, reason and up to five example node IDs (at most 1
 
 ## Extended variable collections
 
-An extended collection (Figma Enterprise) gives a library's variables its own values. Its modes name the collection and mode they stand for (`parentVariableSetId`, `parentModeId`; figlens also accepts the set's `backingVariableSetId`), and each value is a `VARIABLE_OVERRIDE` record. figlens reads none of those values:
+An extended collection (Figma Enterprise) gives a library's variables its own values. Its modes name the collection and mode they stand for (`parentVariableSetId`, `parentModeId`; figlens also accepts the set's `backingVariableSetId`), and each value is a `VARIABLE_OVERRIDE` record. figlens uses such a value only for a paint that names the record itself, whose id `variables` lists under `missingVariables`. Otherwise:
 
-- Where such a mode is in effect, a paint inside an instance keeps its stored color instead of taking the parent collection's. The stored color is the instance's own when it replaced the paint, else the main component's. A mode of the parent set further in wins again.
-- `handoffDiagnostics` counts the layers that bind such a variable (`extendedCollections`) and the colors kept inside instances (`extendedCollectionColors`). Bundles warn of both; `export` and `compare-image` only of the colors.
+- Where such a mode is in effect, a paint inside an instance keeps its stored color instead of taking the parent collection's. The stored color is the instance's own when it replaced the paint, else the main component's. A mode of the parent set further in wins again. A library mode further out no longer applies, though the extension may inherit that very value.
+- `handoffDiagnostics` counts the layers that bind such a variable (`extendedCollections`) and the colors kept inside instances (`extendedCollectionColors`). Bundles and the preview warn of both; `export` and `compare-image` only of the colors. A frame that names the parent set with a mode of the extension keeps its stored colors without a warning.
 - `variables` lists the parent's values and adds `_figlens.extendedCollections`. DTCG export of the extended collection fails with `unknown_collection`.
 
 Evidence (2026-12-30): the field names come from the schema inside a real file, and Figma's Plugin API documents `parentModeId` and extensions of extensions. No available file has such a collection, so this is tested on synthetic files only; how a frame stores the mode it selects is assumed. Read the values only after comparing a real file with Figma.

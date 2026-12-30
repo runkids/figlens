@@ -503,8 +503,11 @@ fn with_modes(vars: &Vars, map: &Json, modes: &Modes) -> Modes {
     out
 }
 
-/// The collection that the variable set `set` extends, if any.
+/// The collection that `set` extends; `None` for one that extends no other and for a variable.
 pub(crate) fn extended(set: &Json) -> Option<&Json> {
+    if set["type"] != "VARIABLE_SET" {
+        return None;
+    }
     let modes = set["variableSetModes"].as_array();
     modes
         .into_iter()
@@ -2874,6 +2877,13 @@ mod tests {
         backing[4]["variableSetModes"] = json!([{ "id": { "sessionID": 1, "localID": 31 } }]);
         backing[4]["backingVariableSetId"] = json!({ "guid": { "sessionID": 1, "localID": 10 } });
         assert_eq!(features(backing), expected, "by the set");
+
+        // The same field on a variable makes it no collection.
+        let mut variable = extended_collections(10, 11);
+        variable.drain(4..6);
+        variable[3]["name"] = json!("accent");
+        variable[3]["backingVariableSetId"] = json!({ "guid": { "sessionID": 1, "localID": 10 } });
+        assert_eq!(features(variable), (0, Json::Null), "a variable");
 
         let mut stale = extended_collections(30, 99);
         stale.remove(5);
