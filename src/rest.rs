@@ -26,27 +26,53 @@ pub(crate) struct Vars {
     pub(crate) extends: HashMap<String, Vec<String>>,
 }
 
-impl From<HashMap<String, Vec<Json>>> for Vars {
-    fn from(by_id: HashMap<String, Vec<Json>>) -> Vars {
+impl Vars {
+    /// Many sets can extend one, and each keeps the ids of those it extends, so they count as
+    /// `held`.
+    fn new(
+        by_id: HashMap<String, Vec<Json>>,
+        held: &mut usize,
+        limits: Limits,
+    ) -> Result<Vars, crate::FigError> {
         let mut vars = Vars {
             by_id,
             extends: HashMap::new(),
         };
+        let mut hold = |bytes: usize| {
+            *held += size_of::<String>() + bytes;
+            if *held > limits.held {
+                return Err(variables_too_large(limits.held));
+            }
+            Ok(())
+        };
         // Read once here: a file can name one set from many nodes, and give it many modes.
-        let parents: HashMap<String, String> = vars
-            .iter()
-            .filter_map(|(id, sets)| {
-                let parent = sets.iter().find_map(extended)?;
-                Some((id.clone(), set_id(&vars, parent)?))
-            })
-            .collect();
+        let mut parents = HashMap::<String, String>::new();
+        for (id, sets) in vars.iter() {
+            let parent = sets.iter().find_map(extended);
+            if let Some(parent) = parent.and_then(|p| set_id(&vars, p)) {
+                hold(id.len() + parent.len())?;
+                parents.insert(id.clone(), parent);
+            }
+        }
         for id in parents.keys() {
+            hold(id.len())?;
             // Extensions can be extended again; the limit stops a chain that loops.
             let chain = std::iter::successors(parents.get(id), |p| parents.get(*p));
-            let chain = chain.take(16).cloned().collect();
-            vars.extends.insert(id.clone(), chain);
+            let mut ids = Vec::new();
+            for ancestor in chain.take(16) {
+                hold(ancestor.len())?;
+                ids.push(ancestor.clone());
+            }
+            vars.extends.insert(id.clone(), ids);
         }
-        vars
+        Ok(vars)
+    }
+}
+
+#[cfg(test)]
+impl From<HashMap<String, Vec<Json>>> for Vars {
+    fn from(by_id: HashMap<String, Vec<Json>>) -> Vars {
+        Vars::new(by_id, &mut 0, LIMITS).unwrap()
     }
 }
 
@@ -313,7 +339,7 @@ pub(crate) const LIMITS: Limits = Limits {
     held: 2 * 1024 * 1024 * 1024,
     expand_work: 128_000_000,
     expand_bytes: 4 * 1024 * 1024 * 1024,
-    // A stored value is over ten decoded items, so only repeats come near this.
+    // A stored value is over ten decoded items, so only repeated or empty ones come near this.
     mode_values: 10_000_000,
 };
 
@@ -658,7 +684,7 @@ pub(crate) fn variables_within(
             out.entry(id.clone()).or_default().push(node);
         }
     }
-    Ok(out.into())
+    Vars::new(out, held, limits)
 }
 
 /// A local guid or library key reference, as a `Vars` key.

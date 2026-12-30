@@ -9,6 +9,7 @@ use crate::rest::{
     LIMITS, Limits, Vars, alias, extended, guid, ref_id, set_id, variable_order,
     variables_within as file_variables,
 };
+use crate::search::json_bytes;
 use crate::{FigError, Tree};
 
 /// Variables referenced by the REST `document` (or, without one, every local variable).
@@ -149,7 +150,7 @@ fn resolve(
             continue;
         };
         let snapshot = snapshot(&id, v);
-        held += heap_bytes(&snapshot);
+        held += listed_bytes(&snapshot);
         walk_aliases(&snapshot["valuesByMode"], &mut ids, &mut seen);
         let set = &v["variableSetID"];
         let collection_id = collection_id(set);
@@ -158,21 +159,19 @@ fn resolve(
             missing.push(json!(id));
             continue;
         };
-        if listed_ids.insert(collection_id.clone()) {
+        let first = listed_ids.insert(collection_id.clone());
+        if first || collection_id.is_none() {
             let collection = collection(collection_id.as_deref().unwrap_or(""), set_node);
-            held += heap_bytes(&collection);
+            held += listed_bytes(&collection);
             collections.push(collection);
         }
-        if let (Some(set), Some(id)) = (set_id(vars, set), collection_id) {
+        // Once for each collection: a set's key can be long, and many variables name it.
+        if first && let (Some(set), Some(id)) = (set_id(vars, set), collection_id) {
             listed.entry(set).or_insert(id);
         }
         found.push(snapshot);
     }
-    // What the last id added.
-    if held > limits.held {
-        return Err(listing_too_large(limits.held));
-    }
-    let extensions = extensions(vars, &listed);
+    let extensions = extensions(vars, &listed, held, limits)?;
     let mut out =
         json!({ "variables": found, "collections": collections, "missingVariables": missing });
     if !extensions.is_empty() {
@@ -181,9 +180,23 @@ fn resolve(
     Ok(out)
 }
 
+/// The memory of a listed value, or its JSON text when that is larger, as escapes can make it.
+fn listed_bytes(v: &Json) -> usize {
+    heap_bytes(v).max(json_bytes(v))
+}
+
 /// The collections of the file that extend one in `listed` (set id → REST id), directly or
-/// through another, by id.
-fn extensions(vars: &Vars, listed: &HashMap<String, String>) -> Vec<Json> {
+/// through another, by id. Each repeats the id it extends, on top of what is `held`.
+fn extensions(
+    vars: &Vars,
+    listed: &HashMap<String, String>,
+    mut held: usize,
+    limits: Limits,
+) -> Result<Vec<Json>, FigError> {
+    // What the last listed id added.
+    if held > limits.held {
+        return Err(listing_too_large(limits.held));
+    }
     let mut out = BTreeMap::new();
     for (key, chain) in &vars.extends {
         if !chain.iter().any(|s| listed.contains_key(s)) {
@@ -203,10 +216,14 @@ fn extensions(vars: &Vars, listed: &HashMap<String, String>) -> Vec<Json> {
             let direct = listed.get(&chain[0]).cloned();
             let direct = direct.or_else(|| collection_id(parent));
             let entry = json!({ "id": id, "name": set["name"], "parentCollectionId": direct });
+            held += id.len() + listed_bytes(&entry);
+            if held > limits.held {
+                return Err(listing_too_large(limits.held));
+            }
             out.insert(id, entry);
         }
     }
-    out.into_values().collect()
+    Ok(out.into_values().collect())
 }
 
 /// One line per variable, collection or unresolved id that differs from a plugin `variables.json`.
@@ -694,6 +711,30 @@ mod tests {
     }
 
     #[test]
+    fn collections_named_without_a_version_are_all_listed() {
+        let set = |l, key| {
+            node(
+                "VARIABLE_SET",
+                l,
+                vec![("key", text(key)), ("name", text(key))],
+            )
+        };
+        let of = |l, key| {
+            let set = object(vec![("assetRef", object(vec![("key", text(key))]))]);
+            node("VARIABLE", l, vec![("variableSetID", set)])
+        };
+        with_page(
+            &[set(1, "a"), set(2, "b"), of(3, "a"), of(4, "b")],
+            |tree| {
+                let found = variables(tree, None).unwrap();
+                let names = found["collections"].as_array().unwrap().iter();
+                let names: Vec<_> = names.map(|c| c["name"].as_str().unwrap()).collect();
+                assert_eq!(names, ["a", "b"]);
+            },
+        );
+    }
+
+    #[test]
     fn listing_variables_stops_at_its_limits() {
         const SIZE: usize = 100_000;
         let long = || text(&"n".repeat(SIZE));
@@ -771,6 +812,37 @@ mod tests {
         nodes.extend((2..12).map(in_version));
         with_page(&nodes, |tree| {
             assert!(whole(tree, 11 * SIZE).is_err() && whole(tree, 13 * SIZE).is_ok());
+        });
+        // Sets that extend one each keep the ids of those they extend, and list one.
+        let extending = |l, of| {
+            let of = object(vec![("guid", local(of))]);
+            node("VARIABLE_SET", l, vec![("backingVariableSetId", of)])
+        };
+        let long_key = |l| node("VARIABLE_SET", l, vec![("key", long())]);
+        with_page(&[long_key(1), extending(2, 1), extending(3, 2)], |tree| {
+            // The key is kept twice in the set, once as a parent and once in either chain.
+            let few = whole(tree, 9 * SIZE / 2).unwrap_err().to_string();
+            assert!(few.contains("memory of the file's variables"), "{few}");
+            assert!(whole(tree, 6 * SIZE).is_ok());
+        });
+        let long_version = object(vec![(
+            "assetRef",
+            object(vec![("key", text("k")), ("version", long())]),
+        )]);
+        let mut nodes = vec![node("VARIABLE_SET", 1, vec![("key", text("k"))])];
+        nodes.push(node("VARIABLE", 2, vec![("variableSetID", long_version)]));
+        nodes.extend((3..13).map(|l| extending(l, 1)));
+        with_page(&nodes, |tree| {
+            // Stored once, listed with the variable and the collection, then by each of the ten.
+            let few = whole(tree, 12 * SIZE).unwrap_err().to_string();
+            assert!(few.contains("memory of the listed variables"), "{few}");
+            assert!(whole(tree, 14 * SIZE).is_ok());
+        });
+        // A control character is six bytes in the output.
+        let escaped = text(&"\u{1}".repeat(SIZE));
+        let nodes = [set(), variable(2, vec![("STRING", escaped)], vec![])];
+        with_page(&nodes, |tree| {
+            assert!(whole(tree, 6 * SIZE).is_err() && whole(tree, 8 * SIZE).is_ok());
         });
         // An id the file cannot resolve is kept as well.
         with_page(&[set()], |tree| {
