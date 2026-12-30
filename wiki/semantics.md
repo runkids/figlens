@@ -64,7 +64,7 @@ Each feature has a node count, reason and up to five example node IDs (at most 1
 
 ## Extended variable collections
 
-An extended collection (Figma Enterprise) gives a library's variables its own values. Its modes name the ones they stand for (`parentVariableSetId`, `parentModeId`; else the set's `backingVariableSetId`), and each value is a `VARIABLE_OVERRIDE` record. figlens reads none of those values:
+An extended collection (Figma Enterprise) gives a library's variables its own values. Its modes name the collection and mode they stand for (`parentVariableSetId`, `parentModeId`; figlens also accepts the set's `backingVariableSetId`), and each value is a `VARIABLE_OVERRIDE` record. figlens reads none of those values:
 
 - Where such a mode is in effect, a paint inside an instance keeps its stored color instead of taking the parent collection's. The stored color is the instance's own when it replaced the paint, else the main component's. A mode of the parent set further in wins again.
 - `handoffDiagnostics` counts the layers that bind such a variable (`extendedCollections`) and the colors kept inside instances (`extendedCollectionColors`). Bundles warn of both; `export` and `compare-image` only of the colors.

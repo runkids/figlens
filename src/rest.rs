@@ -20,7 +20,49 @@ mod semantics;
 
 type Obj = Map<String, Json>;
 /// Variables and variable sets by guid and by library key; a key can name several imported copies.
-pub(crate) type Vars = HashMap<String, Vec<Json>>;
+pub(crate) struct Vars {
+    by_id: HashMap<String, Vec<Json>>,
+    /// Id of a set that extends another → the sets it extends, nearest first.
+    pub(crate) extends: HashMap<String, Vec<String>>,
+}
+
+impl From<HashMap<String, Vec<Json>>> for Vars {
+    fn from(by_id: HashMap<String, Vec<Json>>) -> Vars {
+        let mut vars = Vars {
+            by_id,
+            extends: HashMap::new(),
+        };
+        // Read once here: a file can name one set from many nodes, and give it many modes.
+        let parents: HashMap<String, String> = vars
+            .iter()
+            .filter_map(|(id, sets)| {
+                let parent = sets.iter().find_map(extended)?;
+                Some((id.clone(), set_id(&vars, parent)?))
+            })
+            .collect();
+        for id in parents.keys() {
+            // Extensions can be extended again; the limit stops a chain that loops.
+            let chain = std::iter::successors(parents.get(id), |p| parents.get(*p));
+            let chain = chain.take(16).cloned().collect();
+            vars.extends.insert(id.clone(), chain);
+        }
+        vars
+    }
+}
+
+#[cfg(test)]
+impl<const N: usize> From<[(String, Vec<Json>); N]> for Vars {
+    fn from(entries: [(String, Vec<Json>); N]) -> Vars {
+        HashMap::from(entries).into()
+    }
+}
+
+impl std::ops::Deref for Vars {
+    type Target = HashMap<String, Vec<Json>>;
+    fn deref(&self) -> &Self::Target {
+        &self.by_id
+    }
+}
 /// Variable set (library key, or guid when local) → the mode a node resolves it in; `None` when
 /// a collection extending the set decides, as its own values are not read.
 type Modes = HashMap<String, Option<String>>;
@@ -399,7 +441,7 @@ fn parent_id(tree: &Tree, id: &str) -> Option<String> {
 
 /// Figma keeps variables and their sets, local or imported from libraries, at the top of a canvas.
 pub(crate) fn variables(tree: &Tree) -> Vars {
-    let mut out = Vars::new();
+    let mut out = HashMap::<String, Vec<Json>>::new();
     for canvas in tree.children.get("0:0").into_iter().flatten() {
         for id in tree.children.get(canvas).into_iter().flatten() {
             let kind = tree.nodes.kind(id);
@@ -413,7 +455,7 @@ pub(crate) fn variables(tree: &Tree) -> Vars {
             out.entry(id.clone()).or_default().push(node);
         }
     }
-    out
+    out.into()
 }
 
 /// A local guid or library key reference, as a `Vars` key.
@@ -436,7 +478,7 @@ pub(crate) fn copies<'v>(vars: &'v Vars, r: &Json) -> Vec<&'v Json> {
 }
 
 /// Sets are matched by library key when they have one, since nodes may reference them either way.
-fn set_id(vars: &Vars, r: &Json) -> Option<String> {
+pub(crate) fn set_id(vars: &Vars, r: &Json) -> Option<String> {
     let id = ref_id(r)?;
     let key = vars.get(&id).and_then(|s| s[0]["key"].as_str());
     Some(key.map_or(id, str::to_owned))
@@ -455,38 +497,20 @@ fn with_modes(vars: &Vars, map: &Json, modes: &Modes) -> Modes {
     }
     // Last, so that an extension wins over an entry for the collection it extends.
     for e in map["entries"].as_array().into_iter().flatten() {
-        let mut set = e["variableSetID"].clone();
-        let mut mode = guid(&e["variableModeID"]);
-        // Extensions can be extended again; the limit stops a chain that loops.
-        for _ in 0..16 {
-            let Some((parent, parent_mode)) = copies(vars, &set)
-                .first()
-                .and_then(|s| extended(s, mode.as_deref()))
-            else {
-                break;
-            };
-            let Some(id) = set_id(vars, &parent) else {
-                break;
-            };
-            out.insert(id, None);
-            (set, mode) = (parent, parent_mode);
-        }
+        let ancestors = set_id(vars, &e["variableSetID"]).and_then(|s| vars.extends.get(&s));
+        out.extend(ancestors.into_iter().flatten().map(|s| (s.clone(), None)));
     }
     out
 }
 
-/// The collection that the variable set `set` extends, and the mode there that its `mode` (or
-/// its first one) stands for. `None` for a collection that extends no other.
-pub(crate) fn extended(set: &Json, mode: Option<&str>) -> Option<(Json, Option<String>)> {
+/// The collection that the variable set `set` extends, if any.
+pub(crate) fn extended(set: &Json) -> Option<&Json> {
     let modes = set["variableSetModes"].as_array();
-    let own = modes
+    modes
         .into_iter()
         .flatten()
-        .find(|m| mode.is_none() || guid(&m["id"]).as_deref() == mode);
-    let parent = own
-        .and_then(|m| m.get("parentVariableSetId"))
-        .or_else(|| set.get("backingVariableSetId"))?;
-    Some((parent.clone(), own.and_then(|m| guid(&m["parentModeId"]))))
+        .find_map(|m| m.get("parentVariableSetId"))
+        .or_else(|| set.get("backingVariableSetId"))
 }
 
 /// The color a variable binding (`colorVar`) takes in `modes`, following aliases; a set without
@@ -815,21 +839,6 @@ impl Builder<'_, '_> {
             }
         }
         handoff::fields(&kiwi, &kind, parent.or(root_parent.as_ref()), &mut out);
-        if modes.values().any(Option::is_none) {
-            let mut ids = Vec::new();
-            crate::variables::aliases(&Json::Object(out.clone()), &mut ids);
-            let mut unread = false;
-            for r in ids.iter().filter_map(|id| crate::variables::reference(id)) {
-                resolve(
-                    &self.vars,
-                    &json!({"value":{"alias":r}}),
-                    &modes,
-                    0,
-                    &mut unread,
-                );
-            }
-            handoff::extended_collections(unread, kept_color, &mut out);
-        }
         annotations::node(&kiwi, &mut out);
         if let Some(status) = self.dev_status.get(id) {
             out.insert("devStatus".into(), status.clone());
@@ -877,6 +886,17 @@ impl Builder<'_, '_> {
             if bound.is_empty() {
                 out.remove("boundVariables");
             }
+        }
+        if modes.values().any(Option::is_none) {
+            let (mut ids, mut unread) = (Vec::new(), false);
+            for v in out.values() {
+                crate::variables::aliases(v, &mut ids);
+            }
+            for r in ids.iter().filter_map(|id| crate::variables::reference(id)) {
+                let binding = json!({ "value": { "alias": r } });
+                resolve(&self.vars, &binding, &modes, 0, &mut unread);
+            }
+            handoff::extended_collections(unread, kept_color, &mut out);
         }
         // Frame-like nodes repeat their fill style under the legacy `fills` key.
         if let Some(fill) = styles.get("fill").filter(|_| {
@@ -2718,6 +2738,10 @@ mod tests {
         }
     }
 
+    fn nodes_of(tree: &Tree) -> Json {
+        nodes(tree, "1:70")
+    }
+
     /// A Theme collection (modes 1:11 and 1:12), Brand extending it (1:31), Sub extending Brand
     /// (1:51), a component whose layer binds a Theme color, and a frame in `mode` of `set` with
     /// an instance that replaces that color by 0.75.
@@ -2820,12 +2844,89 @@ mod tests {
     }
 
     #[test]
+    fn an_extended_collection_is_found_however_it_is_named() {
+        let features = |nodes: Vec<Json>| {
+            let message = kiwi(&json!({ "nodeChanges": nodes }), "");
+            let tree = Tree::new(&message);
+            let doc = self::nodes(&tree, "1:70");
+            let named =
+                crate::variables::variables(&tree, Some(&doc["document"]))["_figlens"]["extendedCollections"]
+                    [0]["name"]
+                    .clone();
+            let items = doc["_figlens"]["handoffDiagnostics"]["items"].clone();
+            (items.as_array().map_or(0, Vec::len), named)
+        };
+        let expected = (2, json!("Brand"));
+
+        // The library set is keyed; the extension names an older version of it.
+        let mut keyed = extended_collections(30, 31);
+        keyed[2]["key"] = json!("theme");
+        keyed[2]["version"] = json!("2:0");
+        let lib = |version: &str| json!({ "assetRef": { "key": "theme", "version": version } });
+        assert_eq!(features(keyed.clone()), expected, "both by guid");
+        keyed[3]["variableSetID"] = lib("2:0");
+        assert_eq!(features(keyed.clone()), expected, "by key and by guid");
+        keyed[4]["variableSetModes"][0]["parentVariableSetId"] = lib("1:0");
+        assert_eq!(features(keyed), expected, "by two versions");
+
+        // Only the set, not its modes, names the collection it extends.
+        let mut backing = extended_collections(30, 31);
+        backing[4]["variableSetModes"] = json!([{ "id": { "sessionID": 1, "localID": 31 } }]);
+        backing[4]["backingVariableSetId"] = json!({ "guid": { "sessionID": 1, "localID": 10 } });
+        assert_eq!(features(backing), expected, "by the set");
+
+        let mut stale = extended_collections(30, 99);
+        stale.remove(5);
+        assert_eq!(features(stale), expected, "a mode the extension lacks");
+    }
+
+    #[test]
+    fn an_extended_collection_is_noted_for_gradient_stops_and_text_styles() {
+        let run = |nodes: Vec<Json>| {
+            let message = kiwi(&json!({ "nodeChanges": nodes }), "");
+            let doc = nodes_of(&Tree::new(&message));
+            let items = doc["_figlens"]["handoffDiagnostics"]["items"].clone();
+            let examples = |f: &str| {
+                let item = items.as_array().unwrap().iter().find(|i| i["feature"] == f);
+                item.map(|i| i["exampleNodeIds"].clone())
+            };
+            (
+                examples("extendedCollectionColors"),
+                examples("extendedCollections"),
+            )
+        };
+        let mut gradient = extended_collections(30, 31);
+        let solid = gradient[9]["symbolData"]["symbolOverrides"][0]["fillPaints"][0].clone();
+        let mut stop = solid.clone();
+        stop["position"] = json!(0.0);
+        gradient[9]["symbolData"]["symbolOverrides"][0]["fillPaints"] =
+            json!([{ "type": "GRADIENT_LINEAR", "stops": [stop.clone()], "stopsVar": [stop] }]);
+        assert_eq!(run(gradient).0, Some(json!(["I1:71;1:61"])));
+
+        // The size binding of a text style shows on the layer that uses the style.
+        let id = |l: u64| json!({ "sessionID": 1, "localID": l });
+        let mut text = extended_collections(30, 31);
+        text.pop();
+        text.push(json!({ "guid": id(80), "type": "TEXT", "styleType": "TEXT",
+            "parentIndex": { "guid": id(1), "position": "a" },
+            "variableConsumptionMap": { "entries": [{ "variableField": "FONT_SIZE", "variableData":
+                { "dataType": "ALIAS", "value": { "alias": { "guid": id(20) } } } }] } }));
+        text.push(
+            json!({ "guid": id(81), "type": "TEXT", "size": { "x": 20.0, "y": 20.0 },
+            "parentIndex": { "guid": id(70), "position": "a" },
+            "styleIdForText": { "guid": id(80) } }),
+        );
+        assert_eq!(run(text), (None, Some(json!(["1:81"]))));
+    }
+
+    #[test]
     fn a_mode_of_the_extended_collection_wins_only_further_in() {
         let nodes = extended_collections(30, 31);
-        let vars: Vars = nodes[2..6]
+        let vars: HashMap<_, _> = nodes[2..6]
             .iter()
             .map(|n| (guid(&n["guid"]).unwrap(), vec![n.clone()]))
             .collect();
+        let vars = Vars::from(vars);
         let entry = |set: u64, mode: u64| {
             let id = |l| json!({ "sessionID": 1, "localID": l });
             json!({ "variableSetID": { "guid": id(set) }, "variableModeID": id(mode) })
@@ -2863,14 +2964,18 @@ mod tests {
             &[],
         )
         .unwrap();
-        let warnings = report["warnings"].as_array().unwrap();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(
-            warnings[0]
-                .as_str()
-                .unwrap()
-                .contains("extendedCollectionColors")
-        );
+        let shot = resvg::tiny_skia::Pixmap::new(20, 20).unwrap();
+        let options = crate::compare_image::Options::default();
+        let path = std::path::Path::new("unread.fig");
+        let compared = crate::compare_image::compare(&tree, path, "1:70", &shot, &options)
+            .unwrap()
+            .0;
+        for report in [report.into(), compared] {
+            let warnings = report["warnings"].as_array().unwrap();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            let warning = warnings[0].as_str().unwrap();
+            assert!(warning.contains("extendedCollectionColors"));
+        }
     }
 
     #[test]

@@ -2,10 +2,11 @@
 //! (and the variables those alias), their collections, and the ids the file cannot resolve.
 
 use serde_json::{Value as Json, json};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::Tree;
 use crate::rest::{
-    Vars, alias, copies, extended, guid, variable_order, variables as file_variables,
+    Vars, alias, copies, extended, guid, set_id, variable_order, variables as file_variables,
 };
 
 /// Variables referenced by the REST `document` (or, without one, every local variable).
@@ -72,6 +73,7 @@ fn sort_by_position(list: &mut [&Json]) {
 /// the file cannot resolve.
 fn resolve(vars: &Vars, mut ids: Vec<String>) -> Json {
     let (mut found, mut missing, mut collections) = (Vec::new(), Vec::new(), Vec::<Json>::new());
+    let mut listed = HashMap::new();
     // Aliases can point at further aliases, so the list grows while it is read.
     let mut i = 0;
     while i < ids.len() {
@@ -84,7 +86,7 @@ fn resolve(vars: &Vars, mut ids: Vec<String>) -> Json {
         let snapshot = snapshot(&id, v);
         aliases(&snapshot["valuesByMode"], &mut ids);
         let set = &v["variableSetID"];
-        let set_id = collection_id(set);
+        let collection_id = collection_id(set);
         // Without its collection a variable has no modes, so the plugin counts it as unresolved.
         let Some(set_node) = copies(vars, set).into_iter().next() else {
             missing.push(json!(id));
@@ -92,13 +94,16 @@ fn resolve(vars: &Vars, mut ids: Vec<String>) -> Json {
         };
         if !collections
             .iter()
-            .any(|c| c["id"].as_str() == set_id.as_deref())
+            .any(|c| c["id"].as_str() == collection_id.as_deref())
         {
-            collections.push(collection(set_id.as_deref().unwrap_or(""), set_node));
+            collections.push(collection(collection_id.as_deref().unwrap_or(""), set_node));
+        }
+        if let (Some(set), Some(id)) = (set_id(vars, set), collection_id) {
+            listed.entry(set).or_insert(id);
         }
         found.push(snapshot);
     }
-    let extensions = extensions(vars, &collections);
+    let extensions = extensions(vars, &listed);
     let mut out =
         json!({ "variables": found, "collections": collections, "missingVariables": missing });
     if !extensions.is_empty() {
@@ -107,40 +112,29 @@ fn resolve(vars: &Vars, mut ids: Vec<String>) -> Json {
     out
 }
 
-/// The collections of the file that extend one in `listed`, directly or through another, by id.
-fn extensions(vars: &Vars, listed: &[Json]) -> Vec<Json> {
-    let mut out = std::collections::BTreeMap::new();
-    // A keyed set is in `vars` twice, under its guid and its key; its id is the same.
-    for set in vars
-        .values()
-        .flatten()
-        .filter(|s| s["type"] == "VARIABLE_SET")
-    {
-        let own = match (set["key"].as_str(), set["version"].as_str()) {
-            (Some(key), Some(version)) => json!({ "assetRef": { "key": key, "version": version } }),
-            _ => json!({ "guid": set["guid"] }),
-        };
-        let (Some(id), Some((parent, mut mode))) = (collection_id(&own), extended(set, None))
-        else {
+/// The collections of the file that extend one in `listed` (set id → REST id), directly or
+/// through another, by id.
+fn extensions(vars: &Vars, listed: &HashMap<String, String>) -> Vec<Json> {
+    let mut out = BTreeMap::new();
+    for (key, chain) in &vars.extends {
+        if !chain.iter().any(|s| listed.contains_key(s)) {
             continue;
-        };
-        let direct = collection_id(&parent);
-        let mut ancestor = parent;
-        // Stops a chain that loops.
-        for _ in 0..16 {
-            let is = collection_id(&ancestor);
-            if listed.iter().any(|c| c["id"].as_str() == is.as_deref()) {
-                let entry = json!({ "id": id, "name": set["name"], "parentCollectionId": direct });
-                out.insert(id, entry);
-                break;
-            }
-            let Some(next) = copies(vars, &ancestor)
-                .first()
-                .and_then(|s| extended(s, mode.as_deref()))
-            else {
-                break;
+        }
+        // A keyed set is in `vars` twice, under its guid and its key; its id is the same.
+        for set in &vars[key] {
+            let own = match (set["key"].as_str(), set["version"].as_str()) {
+                (Some(key), Some(version)) => {
+                    json!({ "assetRef": { "key": key, "version": version } })
+                }
+                _ => json!({ "guid": set["guid"] }),
             };
-            (ancestor, mode) = next;
+            let (Some(id), Some(parent)) = (collection_id(&own), extended(set)) else {
+                continue;
+            };
+            let direct = listed.get(&chain[0]).cloned();
+            let direct = direct.or_else(|| collection_id(parent));
+            let entry = json!({ "id": id, "name": set["name"], "parentCollectionId": direct });
+            out.insert(id, entry);
         }
     }
     out.into_values().collect()
@@ -150,7 +144,7 @@ fn extensions(vars: &Vars, listed: &[Json]) -> Vec<Json> {
 pub fn diff(ours: &Json, plugin: &Json) -> Vec<String> {
     let mut lines = Vec::new();
     for list in ["variables", "collections"] {
-        let by_id = |v: &Json| -> std::collections::BTreeMap<String, Json> {
+        let by_id = |v: &Json| -> BTreeMap<String, Json> {
             v[list]
                 .as_array()
                 .into_iter()
@@ -370,7 +364,6 @@ mod tests {
     #[test]
     fn a_library_collection_exports_from_its_cached_copies() {
         use kiwi_schema::Value as K;
-        use std::collections::HashMap;
         let obj = |fields: Vec<(&'static str, K<'static>)>| {
             K::Object("Test", fields.into_iter().collect())
         };
@@ -487,7 +480,7 @@ mod tests {
             nodes: nodes
                 .iter()
                 .map(|n| (id(n), n))
-                .collect::<std::collections::HashMap<_, _>>()
+                .collect::<HashMap<_, _>>()
                 .into(),
             children: [
                 ("0:0".into(), vec!["0:1".into()]),
