@@ -1441,18 +1441,24 @@ fn a_hard_shadow_whose_offset_falls_between_pixels_is_drawn() {
         blobs: Vec::new().into(),
     };
     let images = |_: &str| None;
-    let line = serde_json::json!({ "id": "line", "type": "RECTANGLE", "_r": {
-        "size": { "x": 60, "y": 1 }, "m": [1,0,0,1,0,0],
-        "fb": { "x": 0, "y": 0, "width": 60, "height": 1 },
-        "fillPaints": [{ "type": "SOLID", "color": { "r": 1, "g": 0, "b": 0, "a": 1 } }],
-        "effects": [{ "type": "DROP_SHADOW", "visible": true, "radius": 0,
-            "offset": { "x": 0, "y": 5 }, "color": { "r": 0, "g": 0, "b": 0, "a": 1 } }] }});
-    // At half scale the shadow starts at 2.5 px.
-    let svg = Svg::new(&tree, &images)
-        .for_raster()
-        .document(&line, [0.0, 0.0, 60.0, 12.0], 0.5);
-    let pixels = pixmap(&svg).unwrap();
-    assert!((2..=3).any(|y| pixels.pixel(15, y).unwrap().alpha() > 100));
+    // At half scale the shadow starts 2.5 px from the line, on either side of it.
+    for (dy, area, rows) in [
+        (5.0, [0.0, 0.0, 60.0, 6.0], 1..3),
+        (-5.0, [0.0, -5.0, 60.0, 1.0], 0..2),
+    ] {
+        let line = serde_json::json!({ "id": "line", "type": "RECTANGLE", "_r": {
+            "size": { "x": 60, "y": 1 }, "m": [1,0,0,1,0,0],
+            "fb": { "x": 0, "y": 0, "width": 60, "height": 1 },
+            "fillPaints": [{ "type": "SOLID", "color": { "r": 1, "g": 0, "b": 0, "a": 1 } }],
+            "effects": [{ "type": "DROP_SHADOW", "visible": true, "radius": 0,
+                "offset": { "x": 0, "y": dy }, "color": { "r": 0, "g": 0, "b": 0, "a": 1 } }] }});
+        let svg = Svg::new(&tree, &images)
+            .for_raster()
+            .document(&line, area, 0.5);
+        let pixels = pixmap(&svg).unwrap();
+        let alpha = rows.map(|y| pixels.pixel(15, y).unwrap().alpha()).max();
+        assert!(alpha > Some(100), "offset {dy}: {alpha:?}");
+    }
 }
 
 #[test]

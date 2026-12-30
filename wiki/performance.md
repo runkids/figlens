@@ -100,10 +100,10 @@ Effects dominate the slowest bundles: resvg 0.48 kept every filter intermediate 
 
 | Layers rendered to PNG | Linux musl arm64, 8 CPUs | macOS arm64 |
 |---|---|---|
-| 27 | 5.68 → 3.19 s, 919 → 468 MiB | 5.62 → 2.98 s, 1559 → 1071 MiB |
-| 12 | 4.75 → 4.04 s, 857 → 682 MiB | 3.05 → 2.13 s, 1645 → 1275 MiB |
-| 2 | 1.27 → 0.64 s, 490 → 288 MiB | 0.88 → 0.49 s, 678 → 471 MiB |
-| 14 small | 0.89 → 0.92 s, 261 → 247 MiB | 0.59 → 0.57 s, 361 → 335 MiB |
+| 27 | 6.41 → 3.48 s, 752 → 468 MiB | 5.62 → 2.98 s, 1559 → 1071 MiB |
+| 12 | 4.41 → 3.17 s, 803 → 688 MiB | 3.05 → 2.13 s, 1645 → 1275 MiB |
+| 2 | 1.10 → 0.58 s, 490 → 285 MiB | 0.88 → 0.49 s, 678 → 471 MiB |
+| 14 small | 0.83 → 0.74 s, 257 → 247 MiB | 0.59 → 0.57 s, 361 → 335 MiB |
 
 939 frames of 11 files as batches (one run each, three files at a time): no new failure or warning, equal SVG assets and `nodes.json`. Batches run in 0.58–1.04× of the time and 0.58–1.0× of the memory (Linux musl; four of eleven files saved under 6%), so this is no cap on batch memory. Two bundles hold one or two more PNGs: a layer drawn at another position is no longer byte-identical, so it is not shared. Three frames gave the same bytes on arm64 and x86_64 (emulated).
 

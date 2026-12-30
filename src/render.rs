@@ -2394,12 +2394,16 @@ impl<'t, 'a> Svg<'t, 'a> {
         let mut under = Vec::new();
         let mut over = Vec::new();
         let mut blur = None;
+        // resvg rounds an offset to whole pixels, a half away from the node: that moves a shadow
+        // without blur past the export's edge. Rasterized, a half goes toward the node instead.
+        let scale = self.mips.is_some().then_some(self.scale);
+        let offset = |v: &Json| {
+            let v = v.as_f64().unwrap_or(0.0);
+            num(scale.map_or(v, |s| ((v * s).abs() - 0.5).ceil().max(0.0).copysign(v) / s))
+        };
         for (i, e) in list.iter().enumerate() {
             let sd = num(e["radius"].as_f64().unwrap_or(0.0) / 2.0);
-            let (dx, dy) = (
-                num(e["offset"]["x"].as_f64().unwrap_or(0.0)),
-                num(e["offset"]["y"].as_f64().unwrap_or(0.0)),
-            );
+            let (dx, dy) = (offset(&e["offset"]["x"]), offset(&e["offset"]["y"]));
             let spread = e["spread"].as_f64().unwrap_or(0.0);
             // Figma's own SVG export: shadows start from the node's alpha made hard (any
             // coverage counts as full), and are colored by a matrix.
@@ -2467,21 +2471,17 @@ impl<'t, 'a> Svg<'t, 'a> {
         // The filter canvas is what the node draws, uncut by its ancestors' clips, plus each
         // effect's reach: 3 sigma (sigma = radius / 2) of blur, spread and offset. Filter cost
         // grows with this area, so it must not also count the reach that render bounds hold.
-        // resvg rounds an offset to whole pixels, so a shadow can land one past its exact place.
-        let pixel = self.mips.as_ref().map_or(0.0, |_| 1.0 / self.scale);
         let reach = list
             .iter()
             .map(|e| {
                 let o = &e["offset"];
-                let offset = o["x"]
-                    .as_f64()
-                    .unwrap_or(0.0)
-                    .abs()
-                    .max(o["y"].as_f64().unwrap_or(0.0).abs());
                 1.5 * e["radius"].as_f64().unwrap_or(0.0)
                     + e["spread"].as_f64().unwrap_or(0.0).abs()
-                    + offset
-                    + if offset > 0.0 { pixel } else { 0.0 }
+                    + o["x"]
+                        .as_f64()
+                        .unwrap_or(0.0)
+                        .abs()
+                        .max(o["y"].as_f64().unwrap_or(0.0).abs())
             })
             .fold(1.0, f64::max);
         let [x0, y0, x1, y1] = rect_of(&n["_r"]["fb"])
