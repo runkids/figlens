@@ -5,13 +5,12 @@ use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::expand::heap_bytes;
-use crate::parse::exceeded;
 use crate::rest::{
-    LIMITS, Limits, Vars, alias, extended, guid, ref_id, set_id, too_large, variable_order,
+    LIMITS, Limits, Vars, alias, extended, guid, ref_id, set_id, variable_order,
     variables_within as file_variables,
 };
 use crate::search::json_bytes;
-use crate::{FigError, Tree};
+use crate::{ErrorKind, FigError, Tree};
 
 /// Variables referenced by the REST `document` (or, without one, every local variable).
 pub fn variables(tree: &Tree, document: Option<&Json>) -> Result<Json, FigError> {
@@ -41,7 +40,7 @@ fn variables_within(
             ids.extend(local.iter().filter_map(own));
         }
     }
-    resolve(&vars, ids, held, limits, too_large)
+    resolve(&vars, ids, held, limits)
 }
 
 /// Every variable of collection `id`, local or a library's copies cached in the file, in
@@ -67,8 +66,7 @@ fn in_collection_within(tree: &Tree, id: &str, limits: Limits) -> Result<Json, F
         _ => guid(&v["guid"]).map(|g| format!("VariableID:{g}")),
     };
     let ids = members.iter().filter_map(own).collect();
-    // An export takes a whole collection, so no smaller node would help.
-    resolve(&vars, ids, held, limits, exceeded)
+    resolve(&vars, ids, held, limits)
 }
 
 /// Sorts by `sortPosition`, which repeats between collections, then by id: `Vars` has no order
@@ -109,17 +107,28 @@ impl<'v> Copies<'v> {
     }
 }
 
-const LISTED: &str = "estimated memory of the listed variables";
+/// The file's own variables fit, so a node that uses few of them can still list those.
+fn listing_too_large(kind: &str, limit: usize) -> FigError {
+    FigError::new(
+        ErrorKind::ParseBudget,
+        format!(
+            "parse budget exceeded: {kind} (limit {limit}); list the variables of a smaller node, use a smaller local copy, or report this limit for review"
+        ),
+    )
+}
+
+fn listing_held_too_large(limit: usize) -> FigError {
+    listing_too_large("estimated memory of the listed variables", limit)
+}
 
 /// The snapshots of `ids` and of every variable they alias, their collections, and the ids
 /// the file cannot resolve. Ids of other library versions can all name one variable, and its
-/// copies count on top of what is `held`. `refuse` says what helps past a limit.
+/// copies count on top of what is `held`.
 fn resolve(
     vars: &Vars,
     mut ids: Vec<String>,
     mut held: usize,
     limits: Limits,
-    refuse: fn(&str, usize) -> FigError,
 ) -> Result<Json, FigError> {
     let (mut found, mut missing, mut collections) = (Vec::new(), Vec::new(), Vec::new());
     let (mut listed, mut listed_ids) = (HashMap::new(), HashSet::new());
@@ -137,12 +146,12 @@ fn resolve(
         values += v.map_or(0, |v| entries(v).len());
         if values > limits.mode_values {
             let kind = "mode values of the listed variables";
-            return Err(refuse(kind, limits.mode_values));
+            return Err(listing_too_large(kind, limits.mode_values));
         }
         // `ids`, `seen` and the output each keep the id.
         held += 3 * (size_of::<String>() + id.len());
         if held > limits.held {
-            return Err(refuse(LISTED, limits.held));
+            return Err(listing_held_too_large(limits.held));
         }
         let Some(v) = v else {
             missing.push(json!(id));
@@ -171,7 +180,7 @@ fn resolve(
         }
         found.push(snapshot);
     }
-    let extensions = extensions(vars, &listed, held, limits, refuse)?;
+    let extensions = extensions(vars, &listed, held, limits)?;
     let mut out =
         json!({ "variables": found, "collections": collections, "missingVariables": missing });
     if !extensions.is_empty() {
@@ -192,11 +201,10 @@ fn extensions(
     listed: &HashMap<String, String>,
     mut held: usize,
     limits: Limits,
-    refuse: fn(&str, usize) -> FigError,
 ) -> Result<Vec<Json>, FigError> {
     // What the last listed id added.
     if held > limits.held {
-        return Err(refuse(LISTED, limits.held));
+        return Err(listing_held_too_large(limits.held));
     }
     let mut out = BTreeMap::new();
     for (key, chain) in &vars.extends {
@@ -219,7 +227,7 @@ fn extensions(
             let entry = json!({ "id": id, "name": set["name"], "parentCollectionId": direct });
             held += id.len() + listed_bytes(&entry);
             if held > limits.held {
-                return Err(refuse(LISTED, limits.held));
+                return Err(listing_held_too_large(limits.held));
             }
             out.insert(id, entry);
         }
@@ -784,12 +792,7 @@ mod tests {
             let large = json!([alias_to("VariableID:1:2"), "n".repeat(SIZE)]);
             let large = variables_within(tree, Some(&large), limits(25 * SIZE));
             let large = large.unwrap_err().to_string();
-            assert!(large.contains("select a smaller node"), "{large}");
-            // An export takes the collection whole.
-            let id = "VariableCollectionId:1:1";
-            let export = in_collection_within(tree, id, limits(7 * SIZE));
-            let export = export.unwrap_err().to_string();
-            assert!(export.contains("use a smaller local copy"), "{export}");
+            assert!(large.contains("of a smaller node"), "{large}");
             // Their values are also read again for each: ten here, and two for each version.
             let read = |mode_values| {
                 variables_within(

@@ -344,7 +344,7 @@ pub(crate) const LIMITS: Limits = Limits {
 };
 
 /// Like `parse::exceeded`, for limits a smaller scope stays under.
-pub(crate) fn too_large(kind: &str, limit: usize) -> crate::FigError {
+fn too_large(kind: &str, limit: usize) -> crate::FigError {
     crate::FigError::new(
         crate::ErrorKind::ParseBudget,
         format!(
