@@ -658,10 +658,10 @@ fn cancel_kills_the_childs_process_group() {
     let pid: i32 = std::fs::read_to_string(&file).unwrap().parse().unwrap();
     let got = rt.embed(Kind::Query, &texts(&["a"]), &AtomicBool::new(true));
     assert!(matches!(got, Err(Stop::Cancelled)), "{got:?}");
-    // Gone, or a zombie waiting for a reaper that is not this test.
+    // Gone, or dead (`Z`, then briefly `X`) until a reaper that is not this test collects it.
     let gone = || {
         std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .map(|s| s.split_whitespace().nth(2) == Some("Z"))
+            .map(|s| matches!(s.split_whitespace().nth(2), Some("Z" | "X")))
             .unwrap_or(true)
     };
     let end = Instant::now() + Duration::from_secs(2);
@@ -1101,7 +1101,7 @@ fn mcp_semantic_search_stopped_by(cancel: bool) {
     );
     let gone = || {
         std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
-            .map(|s| s.split_whitespace().nth(2) == Some("Z"))
+            .map(|s| matches!(s.split_whitespace().nth(2), Some("Z" | "X")))
             .unwrap_or(true)
     };
     assert!(gone(), "model child {pid} still running");
@@ -1150,7 +1150,7 @@ fn children(pids: &Path, n: usize) -> Vec<String> {
 fn all_gone(pids: &[String]) -> bool {
     pids.iter().all(|pid| {
         std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .map(|s| s.split_whitespace().nth(2) == Some("Z"))
+            .map(|s| matches!(s.split_whitespace().nth(2), Some("Z" | "X")))
             .unwrap_or(true)
     })
 }
