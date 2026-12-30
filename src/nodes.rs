@@ -17,6 +17,8 @@ use crate::parse::{FILE_WIDE, NodeIndex};
 pub struct LazyNodes<'a> {
     schema: &'a Schema,
     message: &'a [u8],
+    /// Whether its fields have old names (`crate::legacy`).
+    old: bool,
     pub(crate) index: NodeIndex<'a>,
     /// Boxed, so that a node nothing reads costs a pointer and not a `Value`.
     nodes: Vec<OnceLock<Box<Value<'a>>>>,
@@ -29,6 +31,7 @@ impl<'a> LazyNodes<'a> {
         LazyNodes {
             schema,
             message,
+            old: crate::legacy::is_old(schema),
             nodes: empty(index.nodes.len()),
             blobs: empty(index.blobs.len()),
             index,
@@ -44,7 +47,11 @@ impl<'a> LazyNodes<'a> {
     fn decode(&self, type_id: i32, bytes: std::ops::Range<usize>) -> Box<Value<'a>> {
         let value = Value::decode(self.schema, type_id, &self.message[bytes]);
         // The index walked these bytes under the rules of the decoder.
-        Box::new(value.expect("the index accepts only what the decoder reads"))
+        let mut value = value.expect("the index accepts only what the decoder reads");
+        if self.old {
+            crate::legacy::upgrade(&mut value);
+        }
+        Box::new(value)
     }
 
     fn node(&self, at: usize) -> &Value<'a> {
@@ -59,6 +66,30 @@ impl<'a> LazyNodes<'a> {
     }
 }
 
+/// Adds the blob index of the image of each paint in `value`; a full image wins over a reduced
+/// copy under the same hash.
+fn image_blobs(value: &Value, out: &mut HashMap<String, u64>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|v| image_blobs(v, out)),
+        Value::Object(_, fields) => {
+            if let Some(image) = fields.get("image")
+                && image.get("dataBlob").is_some()
+            {
+                let reduced = image.get(crate::legacy::REDUCED).is_some();
+                let image = crate::to_json(image);
+                if let (Some(hash), Some(blob)) =
+                    (image["hash"].as_str(), image["dataBlob"].as_u64())
+                    && !(reduced && out.contains_key(hash))
+                {
+                    out.insert(hash.to_owned(), blob);
+                }
+            }
+            fields.values().for_each(|v| image_blobs(v, out));
+        }
+        _ => {}
+    }
+}
+
 struct Slot<'a> {
     value: OnceLock<&'a Value<'a>>,
     /// Position in the index; unused in a tree that was decoded up front.
@@ -70,6 +101,7 @@ struct Slot<'a> {
 pub struct Nodes<'a> {
     slots: HashMap<String, Slot<'a>>,
     lazy: Option<&'a LazyNodes<'a>>,
+    image_blobs: OnceLock<HashMap<String, u64>>,
 }
 
 impl<'a> Nodes<'a> {
@@ -77,6 +109,7 @@ impl<'a> Nodes<'a> {
         Nodes {
             slots: HashMap::with_capacity(lazy.index.nodes.len()),
             lazy: Some(lazy),
+            image_blobs: OnceLock::new(),
         }
     }
 
@@ -129,6 +162,16 @@ impl<'a> Nodes<'a> {
     /// Every node of the file with its id: a lazy tree decodes the whole file for it.
     pub fn decode_all(&self) -> impl Iterator<Item = (&String, &&'a Value<'a>)> {
         self.slots.iter().map(|(id, slot)| (id, self.value(slot)))
+    }
+
+    /// Blob index of each image a bare canvas holds, by imageRef. The first call reads every node.
+    pub(crate) fn image_blobs(&self) -> &HashMap<String, u64> {
+        self.image_blobs.get_or_init(|| {
+            let mut blobs = HashMap::new();
+            self.decode_all()
+                .for_each(|(_, node)| image_blobs(node, &mut blobs));
+            blobs
+        })
     }
 
     /// The `type` of a node, from the index when the tree is lazy.

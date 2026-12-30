@@ -21,6 +21,7 @@ pub mod export;
 pub mod fonts;
 pub mod freshness;
 pub mod images;
+mod legacy;
 mod nodes;
 pub mod output;
 mod parse;
@@ -146,6 +147,16 @@ pub(crate) fn open_zip_bytes(
         .or_else(|_| zip::ZipArchive::new(std::io::Cursor::new(bytes)))
 }
 
+/// Whether `path` is a `.fig` that Figma wrote before it used ZIP: the bytes of `canvas.fig`
+/// alone, with the images among its blobs.
+pub(crate) fn is_bare_canvas(path: &Path) -> std::io::Result<bool> {
+    let mut head = Vec::new();
+    File::open(path)?
+        .take(MAGIC.len() as u64)
+        .read_to_end(&mut head)?;
+    Ok(head == MAGIC)
+}
+
 /// A decoded `canvas.fig`: the embedded schema plus the raw message bytes.
 pub struct Document {
     pub version: u32,
@@ -154,13 +165,24 @@ pub struct Document {
 }
 
 impl Document {
-    /// Opens a `.fig` zip and decodes its `canvas.fig`.
+    /// Opens a `.fig`, a zip or an older bare canvas, and decodes its `canvas.fig`.
     pub fn open(path: &Path) -> Result<Document, Box<dyn Error>> {
+        if is_bare_canvas(path)? {
+            let file = File::open(path)?;
+            if file.metadata()?.len() > parse::CANVAS_BYTES {
+                return Err(parse::exceeded("canvas bytes", parse::CANVAS_BYTES).into());
+            }
+            let canvas = read_limited(file, parse::CANVAS_BYTES, "canvas bytes")?;
+            return Self::from_canvas(&canvas);
+        }
         Self::from_archive(open_zip(path)?, &path.display().to_string())
     }
 
     /// `open` for `.fig` bytes already in memory, so a caller can hash exactly what it decodes.
     pub fn from_bytes(fig: &[u8], label: &str) -> Result<Document, Box<dyn Error>> {
+        if fig.starts_with(MAGIC) {
+            return Self::from_canvas(fig);
+        }
         let archive = open_zip_bytes(fig).map_err(|e| {
             FigError::new(
                 ErrorKind::InvalidData,
@@ -245,9 +267,13 @@ impl Document {
             return err("schema has no Message definition");
         };
         parse::message(schema, def.index, message, parse::VALUES)?;
-        Value::decode(schema, def.index, message).map_err(|_| {
-            FigError::new(ErrorKind::InvalidData, "message does not match its schema").into()
-        })
+        let mut value = Value::decode(schema, def.index, message).map_err(|_| {
+            FigError::new(ErrorKind::InvalidData, "message does not match its schema")
+        })?;
+        if legacy::is_old(schema) {
+            legacy::upgrade(&mut value);
+        }
+        Ok(value)
     }
 }
 
@@ -374,6 +400,24 @@ impl<'a> Tree<'a> {
                 .collect(),
             _ => None,
         }
+    }
+
+    /// The bytes of each image of `refs` that a bare canvas holds among its blobs, by imageRef.
+    pub(crate) fn embedded_images(
+        &self,
+        refs: &[String],
+    ) -> Result<HashMap<String, Vec<u8>>, Box<dyn Error>> {
+        let blobs = self.nodes.image_blobs();
+        let mut images = HashMap::new();
+        let mut remaining = parse::IMAGE_TOTAL_BYTES;
+        for r in refs {
+            let blob = blobs.get(r).and_then(|at| self.blobs.get(*at as usize));
+            if let Some(Value::Bytes(bytes)) = blob.and_then(|blob| blob.get("bytes")) {
+                let image = read_image(&bytes[..], bytes.len() as u64, &mut remaining)?;
+                images.insert(r.clone(), image);
+            }
+        }
+        Ok(images)
     }
 
     pub fn new(message: &'a Value<'a>) -> Tree<'a> {

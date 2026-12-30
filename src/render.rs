@@ -76,7 +76,7 @@ impl Prepared {
     /// Expand the containing instance before selecting the exact target and its images.
     pub fn new(tree: &Tree, fig: &Path, id: &str) -> Result<Self, Box<dyn Error>> {
         let document = crate::rest::resolve_render_nodes(tree, id)?;
-        let images = images(fig, &document["document"])?;
+        let images = images(tree, fig, &document["document"])?;
         Ok(Self { document, images })
     }
 
@@ -87,6 +87,8 @@ impl Prepared {
         collect_refs(&document["document"], &mut refs);
         let images = if refs.is_empty() {
             HashMap::new()
+        } else if bytes.starts_with(crate::MAGIC) {
+            tree.embedded_images(&refs)?
         } else {
             read_images(crate::open_zip_bytes(bytes)?, refs)?
         };
@@ -165,6 +167,7 @@ pub(crate) fn find_mut<'j>(n: &'j mut Json, id: &str) -> Option<&'j mut Json> {
 
 /// The `images/<sha1>` bytes of every image fill under `document`, by imageRef.
 pub(crate) fn images(
+    tree: &Tree,
     fig: &Path,
     document: &Json,
 ) -> Result<HashMap<String, Vec<u8>>, Box<dyn Error>> {
@@ -172,6 +175,9 @@ pub(crate) fn images(
     collect_refs(document, &mut refs);
     if refs.is_empty() {
         return Ok(HashMap::new());
+    }
+    if crate::is_bare_canvas(fig)? {
+        return tree.embedded_images(&refs);
     }
     read_images(crate::open_zip(fig)?, refs)
 }
@@ -527,6 +533,14 @@ pub(crate) fn diagnostics(tree: &Tree, n: &Json) -> Vec<Json> {
             let field = format!("{path}[{i}]");
             match paint["type"].as_str() {
                 Some("IMAGE") => {
+                    if paint["image"][crate::legacy::REDUCED] == true {
+                        report(
+                            "imageResolution",
+                            format!("{field}.image"),
+                            "approximate",
+                            "The file stores only a reduced copy of this image, which is drawn",
+                        );
+                    }
                     if paint["imageScaleMode"] == "TILE" {
                         report(
                             "imageTile",

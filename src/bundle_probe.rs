@@ -42,7 +42,7 @@ fn stages() {
         crate::rest::resolve_render_nodes(&tree, &node).unwrap()
     });
     let images = stage("imageRead", &mut rows, || {
-        render::images(file, &rest["document"]).unwrap()
+        render::images(&tree, file, &rest["document"]).unwrap()
     });
     let prepared = Prepared {
         document: rest,

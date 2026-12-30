@@ -244,7 +244,7 @@ pub fn inspect(
         result["annotationCategories"] = categories;
     }
     if images {
-        result["images"] = figlens::images::inspect(fig, &doc["document"])?;
+        result["images"] = figlens::images::inspect(tree, fig, &doc["document"])?;
     }
     if states {
         result["states"] = figlens::states::inspect(tree, &doc["document"], fig);

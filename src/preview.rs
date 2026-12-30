@@ -890,13 +890,10 @@ impl Revision<'_, '_> {
         let response = match action {
             "asset" => {
                 // Read just this image; preparing the whole scope per image is far slower.
-                let mut zip = crate::open_zip(file)?;
-                let image = zip
-                    .by_name(&format!("images/{key}"))
-                    .map_err(|_| "original image missing")?;
-                let size = image.size();
-                let mut remaining = crate::parse::IMAGE_TOTAL_BYTES;
-                let bytes = crate::read_image(image, size, &mut remaining)?;
+                let item = json!({ "imageRef": key });
+                let bytes = render::images(tree, file, &item)?
+                    .remove(key)
+                    .ok_or("original image missing")?;
                 (render::media_type(&bytes), bytes)
             }
             "export" => {

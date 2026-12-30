@@ -6,14 +6,16 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::Tree;
+
 const LIMIT: usize = 200;
 
 /// `document` is an expanded render node, including its local `_r.size`.
-pub fn inspect(fig: &Path, document: &Value) -> Result<Value, Box<dyn Error>> {
+pub fn inspect(tree: &Tree, fig: &Path, document: &Value) -> Result<Value, Box<dyn Error>> {
     let mut items = Vec::new();
     let mut truncated = false;
     collect(document, &mut items, &mut truncated);
-    let originals = crate::render::images(fig, &json!(items))?;
+    let originals = crate::render::images(tree, fig, &json!(items))?;
     for item in &mut items {
         let bytes = originals.get(item["imageRef"].as_str().unwrap());
         item["source"] = match bytes {
@@ -146,6 +148,9 @@ fn collect_paints(
         }
         if let Some(rotation) = raw_paints[index]["rotation"].as_f64().filter(|r| *r != 0.0) {
             item["imageRotation"] = rotation.into();
+        }
+        if raw_paints[index]["image"][crate::legacy::REDUCED] == true {
+            item["reducedCopy"] = true.into();
         }
         for (key, value) in [
             ("nodeVisible", &node["visible"]),
