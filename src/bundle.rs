@@ -90,9 +90,17 @@ fn visit(v: &Json, visible: bool, vector_covered: bool, render_covered: bool, p:
             .and_then(Json::as_array)
             .into_iter()
             .flatten();
+        // The styled ranges of a text have paints but no id of their own.
+        let ranges = o
+            .get("styleOverrideTable")
+            .and_then(Json::as_object)
+            .into_iter()
+            .flat_map(|t| t.values())
+            .flat_map(|range| range["fills"].as_array().into_iter().flatten());
         for r in fills
             .iter()
             .chain(strokes)
+            .chain(ranges)
             .filter_map(|paint| paint["imageRef"].as_str())
         {
             match p.images.iter_mut().find(|(k, _)| k == r) {
@@ -1009,6 +1017,22 @@ mod tests {
                 vectors: vec!["3".into()],
                 composites: vec!["6".into()],
             }
+        );
+    }
+
+    #[test]
+    fn plan_picks_the_images_of_text_ranges() {
+        let image = |r: &str| json!([{ "imageRef": r }]);
+        let doc = json!({ "id": "1", "type": "FRAME", "fills": image("a"), "children": [
+            { "id": "2", "type": "TEXT", "fills": image("b"), "styleOverrideTable": {
+                "3": { "fills": image("a") },
+                "4": { "fills": image("c") },
+                "5": { "fontSize": 12 } } },
+        ] });
+        let images = [("a", "2"), ("b", "2"), ("c", "2")];
+        assert_eq!(
+            plan(&doc).images,
+            images.map(|(r, id)| (r.to_owned(), id.to_owned()))
         );
     }
 
