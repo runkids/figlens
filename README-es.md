@@ -278,7 +278,7 @@ Un frame, un zip. Estructura para construir, recursos para usar, una imagen para
 ## Limitaciones
 
 - **Snapshots, no sincronización en vivo.** Exporta un nuevo `.fig` cuando cambie el diseño. figlens no puede descargar un diseño desde una URL de Figma.
-- **Formato no documentado.** figlens decodifica el esquema incrustado en el archivo; las nuevas exportaciones de Figma pueden requerir una actualización de figlens. Los archivos guardados sin ZIP (2022 y anteriores) también se abren; una imagen que solo guardan como copia reducida se dibuja a partir de ella, con una advertencia.
+- **Formato no documentado.** figlens decodifica el esquema incrustado en el archivo; las nuevas exportaciones de Figma pueden requerir una actualización de figlens. Los archivos antiguos guardados sin ZIP también se abren (probado con archivos de 2022); una imagen que solo guardan como copia reducida se dibuja a partir de ella, con una advertencia.
 - **Fuentes y texto:** no se incluyen archivos de fuentes; el texto con overrides puede conservar el layout guardado de Figma. Usa fuentes autorizadas del proyecto y compara el resultado.
 - **Cobertura:** las [mejoras de renderizado](https://github.com/runkids/figlens/issues/36) y la [semántica de entrega](https://github.com/runkids/figlens/issues/37) se siguen en el gestor de issues. Consulta la [cobertura semántica actual](wiki/semantics.md).
 - **Revisa la salida.** Lee los `warnings` del bundle, `missing-assets.json` y las variables sin resolver en `context.md`, y luego compara la implementación con el diseño.

@@ -6,7 +6,7 @@ Today's `.fig` is a ZIP with `canvas.fig`, `meta.json` and `images/`. An older o
 
 ## Old names
 
-The embedded schema decodes as usual, but some fields had other names. `src/legacy.rs` renames them once, right after decoding (`Document::decode_message`, `LazyNodes::decode`), so every reader knows only the current names. Add a newly found old name there, never to a reader. It runs only when the schema's `NodeChange` has neither `derivedTextData` nor `styleIdForFill`; a current file is not touched.
+The embedded schema decodes as usual, but some fields had other names. `src/legacy.rs` renames them once, right after decoding (`Document::decode_message`, `LazyNodes::decode`), so every reader knows only the current names. Add a newly found old name there, never to a reader. It runs only when the schema's `NodeChange` has neither `derivedTextData` nor `styleIdForFill`; a current file is not touched. `node` prints the new names too.
 
 | Old | Read as |
 |---|---|
@@ -19,6 +19,7 @@ The embedded schema decodes as usual, but some fields had other names. `src/lega
 
 Measured 2026-12-30 on two public files from 2022, `guidelines.fig` (847 nodes) and `prose-web.fig` (3,210 nodes) of [prose-im/prose-medley](https://github.com/prose-im/prose-medley), against the 400 px page thumbnail inside each file, which can confirm layout and large color areas only. The names above came from comparing their schema with a current one; both files use the same schema, so another old version may hold names not listed here.
 
-- Pixels that differ by more than 32: 4.97 % and 3.21 % (an empty page: 4.99 % and 10.94 %).
+- Method: `export <file> 0:1 --max-size 1200`, box-resized to the thumbnail, both over `#e5e5e5`; a pixel counts when the luminance of its difference is over 32.
+- Such pixels: 4.97 % and 3.21 % (an empty page: 4.99 % and 10.94 %).
 - Most of that is color. A node keeps the paints it had when its style was linked, and 261 of them no longer match the style. #304 reads the paints of linked styles; with it the same files differ by 0.42 % and 2.77 %. The rest seen in the second file is angular gradients, which are drawn as radial ones.
 - 127 of 559 image paints hold only the reduced copy; the original is not in the file.

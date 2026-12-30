@@ -114,7 +114,8 @@ usage:
                                              recorded text resize/truncation/decoration and known handoff gaps;
                                              Dev Mode annotations (label previews) and Ready for dev devStatus;
                                              childSpacing: derived marks gaps that are coordinates, not auto-layout;
-                                             --images adds source pixels/bytes and source-pixel crop rectangles;
+                                             --images adds source pixels/bytes and source-pixel crop rectangles
+                                             (reducedCopy: the file holds only a reduced copy);
                                              --states lists related component variants and evidence gaps;
                                              --compare-variant compares two stored variants in the same set
                                              (children pair by unique name, main component or

@@ -322,7 +322,7 @@ pub const TOOLS: &[(&str, &str, &[Param])] = &[
                 "images",
                 "boolean",
                 false,
-                "include source bitmap dimensions/bytes and per-paint source-pixel crop rectangles; no files written",
+                "include source bitmap dimensions/bytes and per-paint source-pixel crop rectangles (reducedCopy: the file holds only a reduced copy); no files written",
             ),
             (
                 "states",

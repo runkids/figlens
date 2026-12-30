@@ -278,7 +278,7 @@ GIF 以剪輯版影片的 3 倍速度循環播放；點擊可觀看完整 78 秒
 ## 限制
 
 - **快照，不是即時同步。** 設計變更時請匯出新的 `.fig`。figlens 無法從 Figma URL 下載設計。
-- **格式未公開。** figlens 解碼檔案內嵌的 schema；新版 Figma 匯出可能需要更新 figlens。未使用 ZIP 儲存的檔案（2022 年及更早）也能開啟；其中只存有縮小副本的圖片會用該副本繪製，並列出警告。
+- **格式未公開。** figlens 解碼檔案內嵌的 schema；新版 Figma 匯出可能需要更新 figlens。未使用 ZIP 儲存的舊檔案也能開啟（以 2022 年的檔案測試過）；其中只存有縮小副本的圖片會用該副本繪製，並列出警告。
 - **字型與文字：** 不包含字型檔；被覆寫的文字可能保留 Figma 儲存的排版。請使用有授權的專案字型並比對結果。
 - **支援範圍：** [渲染改進](https://github.com/runkids/figlens/issues/36)與[交接語意](https://github.com/runkids/figlens/issues/37)已開 issue 追蹤。另見[目前語意支援範圍](wiki/semantics.md)。
 - **請檢查輸出。** 閱讀 bundle 的 `warnings`、`missing-assets.json`，以及 `context.md` 中未解析的 variables，再將實作與設計比對。
