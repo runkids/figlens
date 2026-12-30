@@ -481,7 +481,8 @@ usage:
         nodes/inspect/export/bundle also accept full instance sublayer IDs from inspect/nodes.
         A node too large to build (an estimated 2 GiB of memory is the main limit) fails with
         `parse budget exceeded`, whatever --depth, --flat or --max-size: choose a smaller node
-        with tree or find. `variables` without a node has the same limit for the whole file.
+        with tree or find. `variables` without a node has the same limit for the whole file:
+        name a node if the message says so.
 <out>: always explicit. Shipped assets go where the project keeps its assets; reference and
        scratch files go in .figlens/exports/ (holding a .gitignore of *), not beside the .fig.
 JSON goes to stdout, errors to stderr; exit status 1 on any error.

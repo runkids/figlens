@@ -5,8 +5,9 @@ use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::expand::heap_bytes;
+use crate::parse::exceeded;
 use crate::rest::{
-    LIMITS, Limits, Vars, alias, extended, guid, ref_id, set_id, variable_order,
+    LIMITS, Limits, Vars, alias, extended, guid, ref_id, set_id, too_large, variable_order,
     variables_within as file_variables,
 };
 use crate::search::json_bytes;
@@ -22,7 +23,8 @@ fn variables_within(
     document: Option<&Json>,
     limits: Limits,
 ) -> Result<Json, FigError> {
-    let mut held = 0;
+    // The document stays in memory while its variables are listed.
+    let mut held = document.map_or(0, heap_bytes);
     let vars = file_variables(tree, &mut held, limits)?;
     let mut ids: Vec<String> = Vec::new();
     match document {
@@ -39,7 +41,7 @@ fn variables_within(
             ids.extend(local.iter().filter_map(own));
         }
     }
-    resolve(&vars, ids, held, limits)
+    resolve(&vars, ids, held, limits, too_large)
 }
 
 /// Every variable of collection `id`, local or a library's copies cached in the file, in
@@ -65,7 +67,8 @@ fn in_collection_within(tree: &Tree, id: &str, limits: Limits) -> Result<Json, F
         _ => guid(&v["guid"]).map(|g| format!("VariableID:{g}")),
     };
     let ids = members.iter().filter_map(own).collect();
-    resolve(&vars, ids, held, limits)
+    // An export takes a whole collection, so no smaller node would help.
+    resolve(&vars, ids, held, limits, exceeded)
 }
 
 /// Sorts by `sortPosition`, which repeats between collections, then by id: `Vars` has no order
@@ -82,7 +85,7 @@ fn sort_by_position(list: &mut [&Json]) {
 /// What `rest::copies` lists first for a reference, among the nodes `new` keeps, without
 /// ordering the copies again for each one: a key can name as many as the file has nodes.
 struct Copies<'v> {
-    by_version: HashMap<(&'v str, Option<&'v str>), &'v Json>,
+    by_version: HashMap<(&'v str, &'v Json), &'v Json>,
     first: HashMap<&'v str, &'v Json>,
 }
 
@@ -91,9 +94,7 @@ impl<'v> Copies<'v> {
         let (mut by_version, mut first) = (HashMap::new(), HashMap::new());
         for (id, list) in vars.iter() {
             for v in list.iter().filter(|v| keep(v)) {
-                by_version
-                    .entry((id.as_str(), v["version"].as_str()))
-                    .or_insert(v);
+                by_version.entry((id.as_str(), &v["version"])).or_insert(v);
                 first.entry(id.as_str()).or_insert(v);
             }
         }
@@ -102,29 +103,27 @@ impl<'v> Copies<'v> {
 
     fn copy(&self, reference: &Json) -> Option<&'v Json> {
         let id = ref_id(reference)?;
-        let version = reference["assetRef"]["version"].as_str();
+        let version = &reference["assetRef"]["version"];
         let exact = self.by_version.get(&(id.as_str(), version));
         exact.or_else(|| self.first.get(id.as_str())).copied()
     }
 }
 
-/// The file's own variables fit, so its nodes can still be read.
-fn listing_too_large(limit: usize) -> FigError {
-    crate::parse::exceeded("estimated memory of the listed variables", limit)
-}
+const LISTED: &str = "estimated memory of the listed variables";
 
 /// The snapshots of `ids` and of every variable they alias, their collections, and the ids
 /// the file cannot resolve. Ids of other library versions can all name one variable, and its
-/// copies count on top of what is `held`.
+/// copies count on top of what is `held`. `refuse` says what helps past a limit.
 fn resolve(
     vars: &Vars,
     mut ids: Vec<String>,
     mut held: usize,
     limits: Limits,
+    refuse: fn(&str, usize) -> FigError,
 ) -> Result<Json, FigError> {
     let (mut found, mut missing, mut collections) = (Vec::new(), Vec::new(), Vec::new());
     let (mut listed, mut listed_ids) = (HashMap::new(), HashSet::new());
-    let mut seen = HashSet::new();
+    let (mut seen, mut sets) = (HashSet::new(), HashSet::new());
     ids.retain(|id| seen.insert(id.clone()));
     let mut values = 0;
     let variables = Copies::new(vars, |v| v["type"] == "VARIABLE");
@@ -138,12 +137,12 @@ fn resolve(
         values += v.map_or(0, |v| entries(v).len());
         if values > limits.mode_values {
             let kind = "mode values of the listed variables";
-            return Err(crate::parse::exceeded(kind, limits.mode_values));
+            return Err(refuse(kind, limits.mode_values));
         }
         // `ids`, `seen` and the output each keep the id.
         held += 3 * (size_of::<String>() + id.len());
         if held > limits.held {
-            return Err(listing_too_large(limits.held));
+            return Err(refuse(LISTED, limits.held));
         }
         let Some(v) = v else {
             missing.push(json!(id));
@@ -159,19 +158,20 @@ fn resolve(
             missing.push(json!(id));
             continue;
         };
-        let first = listed_ids.insert(collection_id.clone());
-        if first || collection_id.is_none() {
+        if listed_ids.insert(collection_id.clone()) || collection_id.is_none() {
             let collection = collection(collection_id.as_deref().unwrap_or(""), set_node);
             held += listed_bytes(&collection);
             collections.push(collection);
         }
-        // Once for each collection: a set's key can be long, and many variables name it.
-        if first && let (Some(set), Some(id)) = (set_id(vars, set), collection_id) {
+        // Once for each reference: the key of the set can be long, and many variables name it.
+        if sets.insert(set)
+            && let (Some(set), Some(id)) = (set_id(vars, set), collection_id)
+        {
             listed.entry(set).or_insert(id);
         }
         found.push(snapshot);
     }
-    let extensions = extensions(vars, &listed, held, limits)?;
+    let extensions = extensions(vars, &listed, held, limits, refuse)?;
     let mut out =
         json!({ "variables": found, "collections": collections, "missingVariables": missing });
     if !extensions.is_empty() {
@@ -192,10 +192,11 @@ fn extensions(
     listed: &HashMap<String, String>,
     mut held: usize,
     limits: Limits,
+    refuse: fn(&str, usize) -> FigError,
 ) -> Result<Vec<Json>, FigError> {
     // What the last listed id added.
     if held > limits.held {
-        return Err(listing_too_large(limits.held));
+        return Err(refuse(LISTED, limits.held));
     }
     let mut out = BTreeMap::new();
     for (key, chain) in &vars.extends {
@@ -218,7 +219,7 @@ fn extensions(
             let entry = json!({ "id": id, "name": set["name"], "parentCollectionId": direct });
             held += id.len() + listed_bytes(&entry);
             if held > limits.held {
-                return Err(listing_too_large(limits.held));
+                return Err(refuse(LISTED, limits.held));
             }
             out.insert(id, entry);
         }
@@ -779,6 +780,16 @@ mod tests {
             let bound = json!([alias_to("VariableID:1:2")]);
             let bound = |held| variables_within(tree, Some(&bound), limits(held));
             assert!(bound(23 * SIZE).is_err() && bound(25 * SIZE).is_ok());
+            // The document is still held then, and a smaller one would help.
+            let large = json!([alias_to("VariableID:1:2"), "n".repeat(SIZE)]);
+            let large = variables_within(tree, Some(&large), limits(25 * SIZE));
+            let large = large.unwrap_err().to_string();
+            assert!(large.contains("select a smaller node"), "{large}");
+            // An export takes the collection whole.
+            let id = "VariableCollectionId:1:1";
+            let export = in_collection_within(tree, id, limits(7 * SIZE));
+            let export = export.unwrap_err().to_string();
+            assert!(export.contains("use a smaller local copy"), "{export}");
             // Their values are also read again for each: ten here, and two for each version.
             let read = |mode_values| {
                 variables_within(
@@ -854,7 +865,7 @@ mod tests {
         with_page(&[set()], |tree| {
             let missing = json!([alias_to(&"n".repeat(SIZE))]);
             let missing = |held| variables_within(tree, Some(&missing), limits(held));
-            assert!(missing(2 * SIZE).is_err() && missing(4 * SIZE).is_ok());
+            assert!(missing(3 * SIZE).is_err() && missing(5 * SIZE).is_ok());
         });
     }
 
