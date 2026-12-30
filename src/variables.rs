@@ -158,7 +158,6 @@ fn resolve(
             continue;
         };
         let snapshot = snapshot(&id, v);
-        held += listed_bytes(&snapshot);
         walk_aliases(&snapshot["valuesByMode"], &mut ids, &mut seen);
         let set = &v["variableSetID"];
         let collection_id = collection_id(set);
@@ -179,6 +178,7 @@ fn resolve(
         {
             listed.entry(set).or_insert(id);
         }
+        held += listed_bytes(&snapshot);
         found.push(snapshot);
     }
     let extensions = extensions(vars, &listed, held, limits)?;
@@ -819,6 +819,13 @@ mod tests {
             let few = read(29).unwrap_err().to_string();
             assert!(few.contains("mode values of the listed variables"), "{few}");
             assert!(read(30).is_ok());
+        });
+        // A variable without its collection is left out, so its copies are not counted.
+        let mut absent = nodes.to_vec();
+        absent[0] = node("FRAME", 1, vec![]);
+        with_page(&absent, |tree| {
+            let found = whole(tree, 5 * SIZE).unwrap();
+            assert_eq!(found["missingVariables"].as_array().unwrap().len(), 11);
         });
         // And a collection's modes for each id it is listed under.
         let named = vec![(
