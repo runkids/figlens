@@ -228,13 +228,20 @@ fn extensions(
             let entry = json!({ "id": id, "name": set["name"], "parentCollectionId": direct });
             // Copies of one set have one id, and only the last is kept.
             let id_bytes = id.len();
-            held += id_bytes + listed_bytes(&entry);
+            held += id_bytes + heap_bytes(&entry);
             if let Some(replaced) = out.insert(id, entry) {
-                held -= id_bytes + listed_bytes(&replaced);
+                held -= id_bytes + heap_bytes(&replaced);
             }
             if held > limits.held {
                 return Err(listing_held_too_large(limits.held));
             }
+        }
+    }
+    // Reading the text of each copy above would take long when there are many.
+    for entry in out.values() {
+        held += listed_bytes(entry) - heap_bytes(entry);
+        if held > limits.held {
+            return Err(listing_held_too_large(limits.held));
         }
     }
     Ok(out.into_values().collect())
@@ -863,6 +870,19 @@ mod tests {
             assert!(few.contains("memory of the listed variables"), "{few}");
             assert!(whole(tree, 14 * SIZE).is_ok());
         });
+        let escaped = || text(&"\u{1}".repeat(SIZE));
+        let long_name = |l| {
+            let of = object(vec![("guid", local(1))]);
+            let fields = vec![("backingVariableSetId", of), ("name", escaped())];
+            node("VARIABLE_SET", l, fields)
+        };
+        with_page(
+            &[set(), variable(2, vec![], vec![]), long_name(3)],
+            |tree| {
+                // Once in the set, six in the text of the entry.
+                assert!(whole(tree, 6 * SIZE).is_err() && whole(tree, 8 * SIZE).is_ok());
+            },
+        );
         // Copies of one extending set are listed once, so they count once.
         let mut copies = nodes[..2].to_vec();
         copies.extend((3..13).map(|l| {
@@ -878,8 +898,7 @@ mod tests {
             assert_eq!(listed.as_array().unwrap().len(), 1);
         });
         // A control character is six bytes in the output.
-        let escaped = text(&"\u{1}".repeat(SIZE));
-        let nodes = [set(), variable(2, vec![("STRING", escaped)], vec![])];
+        let nodes = [set(), variable(2, vec![("STRING", escaped())], vec![])];
         with_page(&nodes, |tree| {
             assert!(whole(tree, 6 * SIZE).is_err() && whole(tree, 8 * SIZE).is_ok());
         });
