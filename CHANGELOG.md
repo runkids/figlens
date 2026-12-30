@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.15.0](https://github.com/runkids/figlens/compare/v0.14.7...v0.15.0) (2026-12-30)
+
+
+### New Features
+
+* **input:** read .fig files saved without zip ([#308](https://github.com/runkids/figlens/issues/308)) ([3b104a5](https://github.com/runkids/figlens/commit/3b104a58af91dd76a72be7fbc18da4fdc6d5423b))
+* **nodes:** emit export settings, dashes, stroke caps and partial arcs ([#275](https://github.com/runkids/figlens/issues/275)) ([eb160c3](https://github.com/runkids/figlens/commit/eb160c34582dbd95fce56b4de854072db2d96b7c))
+
+
+### Bug Fixes
+
+* **bundle:** package images that only a text range uses ([#312](https://github.com/runkids/figlens/issues/312)) ([e6fedce](https://github.com/runkids/figlens/commit/e6fedceedc5312045cbf5ac21ad4df18574de546))
+* **index:** say when an index is too large to search ([#305](https://github.com/runkids/figlens/issues/305)) ([06271a7](https://github.com/runkids/figlens/commit/06271a7f4a12bbf3db2b48da3dae7f6581556d1f))
+* **nodes:** bound the memory of a whole build ([#320](https://github.com/runkids/figlens/issues/320)) ([bccde8b](https://github.com/runkids/figlens/commit/bccde8bdcfaa54ec0f91bd67d001a424ecc1652e))
+* **nodes:** list the variables bound to an effect's lengths ([#322](https://github.com/runkids/figlens/issues/322)) ([4b4c829](https://github.com/runkids/figlens/commit/4b4c82913b23e65acb3b22ead8fa8e00e24254ec))
+* **nodes:** report the sizing of grid children on the right axis ([#274](https://github.com/runkids/figlens/issues/274)) ([be3009b](https://github.com/runkids/figlens/commit/be3009be9f348d94f6e53eb0d6400476ca694f93))
+* **nodes:** report the weight the font declares ([#280](https://github.com/runkids/figlens/issues/280)) ([689eae8](https://github.com/runkids/figlens/commit/689eae80209722356f04831160b9c56a25af0a11))
+* **nodes:** resolve a style with several copies to the same one on every run ([#291](https://github.com/runkids/figlens/issues/291)) ([6bc5f96](https://github.com/runkids/figlens/commit/6bc5f96b042a319409650fdce91468e26e0b4536))
+* **nodes:** stop before linked styles or one layer use all memory ([#315](https://github.com/runkids/figlens/issues/315)) ([732dde3](https://github.com/runkids/figlens/commit/732dde3f24d9ccf287f2dee5d2a3fe0ed1a22807))
+* **nodes:** use the effects of linked effect styles ([#317](https://github.com/runkids/figlens/issues/317)) ([0c0d34f](https://github.com/runkids/figlens/commit/0c0d34f28080d888551a6880754af52afc2bd0ee)), closes [#309](https://github.com/runkids/figlens/issues/309)
+* **nodes:** use the paints of linked color styles ([#304](https://github.com/runkids/figlens/issues/304)) ([3fafd92](https://github.com/runkids/figlens/commit/3fafd92e8ecd268ba00931ff04a9b9b3b57a5048))
+* **render:** blend masked and clipped layers with what is behind ([#285](https://github.com/runkids/figlens/issues/285)) ([b80593d](https://github.com/runkids/figlens/commit/b80593d88e31ab30ba717802c388e882efaec3e1))
+* **render:** bound individual source images and raster output sizes ([#293](https://github.com/runkids/figlens/issues/293)) ([ededc7f](https://github.com/runkids/figlens/commit/ededc7fb4a0dd5e7fc9de5308ff17ceb9826ec12))
+* **render:** draw the stroke of an open path centered ([#282](https://github.com/runkids/figlens/issues/282)) ([bf5be27](https://github.com/runkids/figlens/commit/bf5be27a43780c9fda6155aba82d8dc7c7f3976a))
+* **render:** keep blends right past the piece limit ([#296](https://github.com/runkids/figlens/issues/296)) ([c94948b](https://github.com/runkids/figlens/commit/c94948b0d10958b877f688475d3a5f9c2e805afc))
+* **variables:** bound a whole-file read and list many variables in linear time ([#325](https://github.com/runkids/figlens/issues/325)) ([970ba85](https://github.com/runkids/figlens/commit/970ba85630a6c27c1d98ae38a229276a156ffa92))
+* **variables:** keep stored colors under an extended collection and say so ([#307](https://github.com/runkids/figlens/issues/307)) ([e7abd39](https://github.com/runkids/figlens/commit/e7abd39da0071a519ec3f789c096b76912b1e270))
+* **variables:** list variables that share a position in the same order on every run ([#292](https://github.com/runkids/figlens/issues/292)) ([65ce50a](https://github.com/runkids/figlens/commit/65ce50aba25a8a43f6dc11081dfe00ff80540e79))
+
+
+### Performance
+
+* **nodes:** decode each node on its first lookup ([#299](https://github.com/runkids/figlens/issues/299)) ([7b3b3a2](https://github.com/runkids/figlens/commit/7b3b3a21a7955cc77205944b78c3441b8ecb74c7))
+* **nodes:** leave records without an id out of the node index ([#303](https://github.com/runkids/figlens/issues/303)) ([07d7e9e](https://github.com/runkids/figlens/commit/07d7e9eef8ea5bf8109d2396417ee265dc8ad471))
+* **parse:** store decoded object fields in a compact map ([#286](https://github.com/runkids/figlens/issues/286)) ([ce8c04d](https://github.com/runkids/figlens/commit/ce8c04d33ed888fe0a2999d38c1b716b917b9069))
+* **render:** draw effects with resvg 0.51 ([#319](https://github.com/runkids/figlens/issues/319)) ([6561668](https://github.com/runkids/figlens/commit/656166802b167006575b4d9ec1e58a065b463774))
+
 ## [0.14.7](https://github.com/runkids/figlens/compare/v0.14.6...v0.14.7) (2026-11-25)
 
 

@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@runkids/figlens@0.14.7",
+        "@runkids/figlens@0.15.0",
         "mcp"
       ]
     }
