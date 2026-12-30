@@ -278,7 +278,7 @@ GIF 以剪辑版视频的 3 倍速度循环播放；点击可观看完整 78 秒
 ## 限制
 
 - **快照，不是实时同步。** 设计变更后请导出新的 `.fig`。figlens 无法通过 Figma URL 下载设计。
-- **格式未公开。** figlens 解码文件内嵌的 schema；新的 Figma 导出可能需要更新 figlens。
+- **格式未公开。** figlens 解码文件内嵌的 schema；新的 Figma 导出可能需要更新 figlens。未使用 ZIP 保存的文件（2022 年及更早）也能打开；其中只存有缩小副本的图片会用该副本绘制，并给出警告。
 - **字体与文字：** 不包含字体文件；被覆写的文字可能保留 Figma 保存的布局。请使用有授权的项目字体并对比结果。
 - **支持范围：** [渲染改进](https://github.com/runkids/figlens/issues/36)与[交接语义](https://github.com/runkids/figlens/issues/37)已在 issue 中跟踪。另见[当前语义支持范围](wiki/semantics.md)。
 - **检查输出。** 阅读 bundle 的 `warnings`、`missing-assets.json` 和 `context.md` 中未解析的变量，然后将实现与设计对比。

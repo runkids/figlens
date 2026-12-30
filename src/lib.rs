@@ -168,11 +168,7 @@ impl Document {
     /// Opens a `.fig`, a zip or an older bare canvas, and decodes its `canvas.fig`.
     pub fn open(path: &Path) -> Result<Document, Box<dyn Error>> {
         if is_bare_canvas(path)? {
-            let file = File::open(path)?;
-            if file.metadata()?.len() > parse::CANVAS_BYTES {
-                return Err(parse::exceeded("canvas bytes", parse::CANVAS_BYTES).into());
-            }
-            let canvas = read_limited(file, parse::CANVAS_BYTES, "canvas bytes")?;
+            let canvas = read_limited(File::open(path)?, parse::CANVAS_BYTES, "canvas bytes")?;
             return Self::from_canvas(&canvas);
         }
         Self::from_archive(open_zip(path)?, &path.display().to_string())
@@ -549,7 +545,8 @@ pub fn to_json(value: &Value) -> serde_json::Value {
         }
         Value::Array(items) => J::Array(items.iter().map(to_json).collect()),
         Value::Object(_, fields) => {
-            let mut sorted: Vec<_> = fields.iter().collect();
+            // Where an old file keeps an image's bytes: a number local to that file.
+            let mut sorted: Vec<_> = fields.iter().filter(|(k, _)| **k != "dataBlob").collect();
             sorted.sort_by_key(|(name, _)| *name);
             J::Object(
                 sorted

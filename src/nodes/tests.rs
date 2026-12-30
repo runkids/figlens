@@ -1,6 +1,8 @@
 use super::*;
 use crate::{Document, Tree, guid_key, rest};
-use kiwi_schema::{Def, DefKind, Field, Fields, TYPE_BOOL, TYPE_FLOAT, TYPE_STRING, TYPE_UINT};
+use kiwi_schema::{
+    Def, DefKind, Field, Fields, TYPE_BOOL, TYPE_BYTE, TYPE_FLOAT, TYPE_STRING, TYPE_UINT,
+};
 use std::path::Path;
 
 type V = Value<'static>;
@@ -80,6 +82,7 @@ fn define(value: &V, defs: &mut Vec<Def>) -> (i32, bool) {
         Value::UInt(_) => (TYPE_UINT, false),
         Value::Float(_) => (TYPE_FLOAT, false),
         Value::String(_) => (TYPE_STRING, false),
+        Value::Bytes(_) => (TYPE_BYTE, true),
         Value::Enum(name, variant) => {
             let at = named(name, DefKind::Enum);
             add(&mut defs[at], variant, 0, false);
@@ -437,4 +440,278 @@ fn message_nodes<'a>(message: &'a Value<'a>) -> impl Iterator<Item = (String, &'
     nodes
         .iter()
         .filter_map(|node| Some((guid_key(node.get("guid")?)?, node)))
+}
+
+fn png(red: u8) -> Vec<u8> {
+    let mut image = resvg::tiny_skia::Pixmap::new(2, 2).unwrap();
+    image.fill(resvg::tiny_skia::Color::from_rgba8(red, 0, 0, 255));
+    image.encode_png().unwrap()
+}
+
+/// A file with the field names of 2022: text layouts in `textData`, style links as bare guids,
+/// images among the blobs. After `spare` unused blobs come a glyph, a full image and the reduced
+/// copy of another.
+fn old_document(spare: u32) -> Document {
+    let layout = |characters| {
+        let position = obj(
+            "Vector",
+            [("x", Value::Float(3.0)), ("y", Value::Float(9.0))],
+        );
+        let glyph = obj(
+            "Glyph",
+            [
+                ("commandsBlob", Value::UInt(spare)),
+                ("fontSize", Value::Float(10.0)),
+                ("position", position),
+            ],
+        );
+        let font = obj("FontMetaData", [("fontLineHeight", Value::Float(1.5))]);
+        obj(
+            "TextData",
+            [
+                ("characters", text(characters)),
+                ("fontMetaData", Value::Array(vec![font])),
+                ("glyphs", Value::Array(vec![glyph])),
+            ],
+        )
+    };
+    let image = |hash, blob| {
+        obj(
+            "Image",
+            [
+                ("hash", Value::Bytes(vec![hash; 20])),
+                ("dataBlob", Value::UInt(spare + blob)),
+            ],
+        )
+    };
+    let paint = |extra: &[(&'static str, V)]| {
+        let mut fields = Fields::from([
+            ("type", Value::Enum("PaintType", "IMAGE")),
+            ("imageScaleMode", Value::Enum("ImageScaleMode", "FILL")),
+        ]);
+        fields.extend(extra.iter().cloned());
+        Value::Array(vec![Value::Object("Paint", fields)])
+    };
+    let size = || {
+        obj(
+            "Vector",
+            [("x", Value::Float(20.0)), ("y", Value::Float(20.0))],
+        )
+    };
+    let percent = obj(
+        "Number",
+        [
+            ("value", Value::Float(100.0)),
+            ("units", Value::Enum("NumberUnits", "PERCENT")),
+        ],
+    );
+    let page = Some((0, 1));
+    let path = obj("GUIDPath", [("guids", Value::Array(vec![guid(3, 2)]))]);
+    let derived = obj(
+        "NodeChange",
+        [("guidPath", path), ("textData", layout("Swapped"))],
+    );
+    let nodes = vec![
+        node((0, 0), None, "DOCUMENT", []),
+        node((0, 1), Some((0, 0)), "CANVAS", []),
+        node((1, 1), page, "FRAME", [("size", size())]),
+        node(
+            (1, 2),
+            Some((1, 1)),
+            "TEXT",
+            [
+                ("size", size()),
+                ("fontSize", Value::Float(10.0)),
+                ("lineHeight", percent),
+                ("textData", layout("Title")),
+                ("fillPaints", solid(1.0, [])),
+                ("inheritFillStyleID", guid(2, 1)),
+            ],
+        ),
+        node(
+            (1, 3),
+            Some((1, 1)),
+            "RECTANGLE",
+            [
+                ("size", size()),
+                (
+                    "fillPaints",
+                    paint(&[
+                        ("image", image(0xaa, 1)),
+                        ("imageThumbnail", image(0xaa, 2)),
+                    ]),
+                ),
+            ],
+        ),
+        node(
+            (1, 4),
+            Some((1, 1)),
+            "RECTANGLE",
+            [
+                ("size", size()),
+                ("fillPaints", paint(&[("imageThumbnail", image(0xbb, 2))])),
+            ],
+        ),
+        node(
+            (1, 5),
+            Some((1, 1)),
+            "INSTANCE",
+            [
+                ("size", size()),
+                ("symbolData", obj("SymbolData", [("symbolID", guid(3, 1))])),
+                ("derivedSymbolData", Value::Array(vec![derived])),
+            ],
+        ),
+        node(
+            (2, 1),
+            page,
+            "RECTANGLE",
+            [
+                ("styleType", Value::Enum("StyleType", "FILL")),
+                ("fillPaints", solid(0.5, [])),
+            ],
+        ),
+        node((3, 1), page, "SYMBOL", [("size", size())]),
+        node(
+            (3, 2),
+            Some((3, 1)),
+            "TEXT",
+            [
+                ("size", size()),
+                ("textData", layout("Main")),
+                ("fillPaints", solid(0.0, [])),
+            ],
+        ),
+    ];
+    let glyph = [[0.0_f32, 0.0], [1.0, 0.0], [1.0, 1.0]]
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| {
+            let point = p.iter().flat_map(|v| v.to_le_bytes());
+            std::iter::once(if i == 0 { 1 } else { 2 }).chain(point)
+        })
+        .collect();
+    let blobs = (0..spare)
+        .map(|_| vec![9])
+        .chain([glyph, png(10), png(200)])
+        .map(|bytes| obj("Blob", [("bytes", Value::Bytes(bytes))]))
+        .collect();
+    document(&obj(
+        "Message",
+        [
+            ("nodeChanges", Value::Array(nodes)),
+            ("blobs", Value::Array(blobs)),
+        ],
+    ))
+}
+
+/// The bytes of `document` as Figma saved them before it used zip.
+fn bare(document: &Document) -> Vec<u8> {
+    use std::io::Write;
+    let mut file = b"fig-kiwi".to_vec();
+    file.extend(10_u32.to_le_bytes());
+    for chunk in [&document.schema.encode(), &document.message, &png(0)] {
+        let mut deflate = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
+        deflate.write_all(chunk).unwrap();
+        let chunk = deflate.finish().unwrap();
+        file.extend((chunk.len() as u32).to_le_bytes());
+        file.extend(chunk);
+    }
+    file
+}
+
+#[test]
+fn the_field_names_of_an_old_file_read_as_the_current_ones() {
+    let document = old_document(0);
+    let message = document.message().unwrap();
+    let tree = Tree::new(&message);
+    assert!(crate::legacy::is_old(&document.schema));
+    assert!(!crate::legacy::is_old(&linked_document().schema));
+    let title = rest::resolve_nodes(&tree, "1:2").unwrap()["document"].take();
+    assert_eq!(title["characters"], "Title");
+    assert_eq!(title["styles"]["fill"], "2:1");
+    // 100 % of the line height that the saved layout has for the font.
+    assert_eq!(title["style"]["lineHeightPx"], 15.0);
+    let swapped = rest::resolve_nodes(&tree, "I1:5;3:2").unwrap()["document"].take();
+    assert_eq!(swapped["characters"], "Swapped");
+    assert_same(&document, &["I1:5;3:2"]);
+}
+
+#[test]
+fn a_file_saved_without_zip_renders_its_text_and_images() {
+    let bytes = bare(&old_document(0));
+    let dir = crate::test_support::TestDir::new();
+    let path = dir.join("old.fig");
+    std::fs::write(&path, &bytes).unwrap();
+    let document = Document::open(&path).unwrap();
+    let message = document.message().unwrap();
+    let tree = Tree::new(&message);
+
+    let prepared = crate::render::Prepared::new(&tree, &path, "1:1").unwrap();
+    let svg = prepared.export_svg(&tree, 1.0).unwrap();
+    // One outline for the text of the frame and one for that of the instance.
+    assert_eq!(
+        svg.matches("L10 0L10 -10").count() + svg.matches("L13 9L13 -1").count(),
+        2,
+        "{svg}"
+    );
+    assert_eq!(prepared.images[&"aa".repeat(20)], png(10), "the full image");
+    assert_eq!(prepared.images[&"bb".repeat(20)], png(200));
+    assert_eq!(svg.matches("data:image/png").count(), 2);
+
+    let snapshot = Document::from_bytes(&bytes, "old.fig").unwrap();
+    let message = snapshot.message().unwrap();
+    let tree = Tree::new(&message);
+    let prepared = crate::render::Prepared::from_snapshot(&tree, &bytes, "1:1").unwrap();
+    assert_eq!(prepared.images.len(), 2);
+
+    let error = Document::from_bytes(&bytes[..bytes.len() - 1], "cut.fig").err();
+    assert!(error.unwrap().to_string().contains("past the end"));
+}
+
+#[test]
+fn an_image_stored_only_as_a_reduced_copy_is_reported() {
+    let document = old_document(0);
+    let message = document.message().unwrap();
+    let tree = Tree::new(&message);
+    let reduced = |id| {
+        let node = rest::resolve_render_nodes(&tree, id).unwrap()["document"].take();
+        let warnings = crate::render::diagnostics(&tree, &node);
+        warnings.iter().any(|w| w["feature"] == "imageResolution")
+    };
+    assert!(reduced("1:4"));
+    assert!(!reduced("1:3"), "it has the full image");
+
+    let dir = crate::test_support::TestDir::new();
+    let path = dir.join("old.fig");
+    std::fs::write(&path, bare(&document)).unwrap();
+    let node = rest::resolve_render_nodes(&tree, "1:1").unwrap()["document"].take();
+    let found = crate::images::inspect(&tree, &path, &node).unwrap();
+    let items = found["items"].as_array().unwrap();
+    let marks: Vec<_> = items
+        .iter()
+        .map(|item| (item["nodeId"].as_str().unwrap(), &item["reducedCopy"]))
+        .collect();
+    assert_eq!(
+        marks,
+        [("1:4", &true.into()), ("1:3", &serde_json::Value::Null)]
+    );
+}
+
+#[test]
+fn two_saves_of_an_old_file_differ_only_in_what_changed() {
+    let dir = crate::test_support::TestDir::new();
+    let [one, two] = [0, 3].map(|spare| {
+        let path = dir.join(&format!("{spare}.fig"));
+        std::fs::write(&path, bare(&old_document(spare))).unwrap();
+        path
+    });
+    let request = crate::search::diff::Request {
+        node: "0:0".into(),
+        limit: 20,
+        cursor: None,
+    };
+    let reply = crate::search::diff::diff(&one, &two, &request).unwrap();
+    // The blobs moved, and nothing that a reader sees did.
+    assert_eq!(reply["frames"], serde_json::json!([]), "{reply}");
 }

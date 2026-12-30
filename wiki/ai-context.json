@@ -86,6 +86,14 @@
         }
       ]
     },
+    "old-files": {
+      "description": "Changing how .fig files saved without ZIP are read.",
+      "sources": [
+        {
+          "path": "wiki/old-files.md"
+        }
+      ]
+    },
     "fig-format": {
       "description": "Changing decoding, emitted REST fields or variables.",
       "sources": [

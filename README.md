@@ -278,7 +278,7 @@ One frame, one zip. Structure to build from, assets to use, a picture to check a
 ## Limitations
 
 - **Snapshots, not live sync.** Export a new `.fig` when the design changes. figlens cannot download a design from a Figma URL.
-- **Undocumented format.** figlens decodes the file's embedded schema; new Figma exports may need a figlens update.
+- **Undocumented format.** figlens decodes the file's embedded schema; new Figma exports may need a figlens update. Files saved without ZIP (2022 and older) also open; an image they store only as a reduced copy is drawn from it, with a warning.
 - **Fonts and text:** font files are not bundled; overridden text can retain Figma's saved layout. Use licensed project fonts and compare the result.
 - **Support coverage:** follow [rendering improvements](https://github.com/runkids/figlens/issues/36) and [handoff semantics](https://github.com/runkids/figlens/issues/37) in the issue tracker. See [current semantic coverage](wiki/semantics.md).
 - **Check the output.** Read bundle `warnings`, `missing-assets.json` and unresolved variables in `context.md`, then compare the implementation with the design.

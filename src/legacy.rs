@@ -59,10 +59,9 @@ pub(crate) fn upgrade(value: &mut Value) {
                     );
                 }
             }
-            if !fields.contains_key("image")
-                && let Some(Value::Object(name, thumbnail)) = fields.get("imageThumbnail")
+            if let Some(Value::Object(name, mut image)) = fields.remove("imageThumbnail")
+                && !fields.contains_key("image")
             {
-                let (name, mut image) = (*name, thumbnail.clone());
                 image.insert(REDUCED, Value::Bool(true));
                 fields.insert("image", Value::Object(name, image));
             }

@@ -8,7 +8,7 @@ Code: `src/freshness.rs` (mapping, saved time, REST call, comparison), `src/comm
 
 | Side | Source | Why |
 |---|---|---|
-| Saved | `exported_at` in the `.fig`'s `meta.json`, read through `open_zip` with a 1 MiB entry cap | File times change on every checkout or copy. A file without it (the public fixture, `clipboard` output) is `unknown`/`no_saved_time`, never guessed. |
+| Saved | `exported_at` in the `.fig`'s `meta.json`, read through `open_zip` with a 1 MiB entry cap | File times change on every checkout or copy. A file without it (the public fixture, `clipboard` output, a file saved without ZIP) is `unknown`/`no_saved_time`, never guessed. |
 | Online | `file.last_touched_at` (and `version`) from `GET /v1/files/:key/meta` | Tier 3 and scope `file_metadata:read`, against Tier 1 and `file_content:read` for `GET /v1/files/:key?depth=1`, which also returns the components and styles maps. Checked 2026-11-04 in Figma's file-endpoint and rate-limit docs. |
 | Compare | Both parsed to epoch milliseconds (`millis`, RFC 3339 with any fraction or offset) | String order fails across precisions (`49Z` against `49.965Z`). Online later than saved is `stale`; otherwise `current`. |
 

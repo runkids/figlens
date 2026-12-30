@@ -66,23 +66,16 @@ impl<'a> LazyNodes<'a> {
     }
 }
 
-/// Adds the blob index of the image of each paint in `value`; a full image wins over a reduced
-/// copy under the same hash.
+/// Adds the blob index of the image of each paint in `value`.
 fn image_blobs(value: &Value, out: &mut HashMap<String, u64>) {
     match value {
         Value::Array(items) => items.iter().for_each(|v| image_blobs(v, out)),
         Value::Object(_, fields) => {
             if let Some(image) = fields.get("image")
-                && image.get("dataBlob").is_some()
+                && let Some(Value::UInt(blob)) = image.get("dataBlob")
+                && let Some(hash) = crate::to_json(image)["hash"].as_str()
             {
-                let reduced = image.get(crate::legacy::REDUCED).is_some();
-                let image = crate::to_json(image);
-                if let (Some(hash), Some(blob)) =
-                    (image["hash"].as_str(), image["dataBlob"].as_u64())
-                    && !(reduced && out.contains_key(hash))
-                {
-                    out.insert(hash.to_owned(), blob);
-                }
+                out.insert(hash.to_owned(), u64::from(*blob));
             }
             fields.values().for_each(|v| image_blobs(v, out));
         }
