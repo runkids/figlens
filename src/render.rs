@@ -165,7 +165,7 @@ pub(crate) fn find_mut<'j>(n: &'j mut Json, id: &str) -> Option<&'j mut Json> {
         .find_map(|c| find_mut(c, id))
 }
 
-/// The `images/<sha1>` bytes of every image fill under `document`, by imageRef.
+/// The `images/<sha1>` bytes of every image paint under `document`, by imageRef.
 pub(crate) fn images(
     tree: &Tree,
     fig: &Path,
@@ -205,6 +205,19 @@ fn collect_refs(v: &Json, out: &mut Vec<String>) {
                 && !out.iter().any(|x| x == r)
             {
                 out.push(r.to_owned());
+            }
+            // REST does not list a vector region's paints, and lists a text range's from the last
+            // row of its style, where the renderer draws the first one with paints.
+            if o.get("_r").is_some_and(Json::is_object) {
+                for (paints, _) in paint_lists(v) {
+                    for p in paints.as_array().into_iter().flatten() {
+                        if let Some(r) = p["image"]["hash"].as_str()
+                            && !out.iter().any(|x| x == r)
+                        {
+                            out.push(r.to_owned());
+                        }
+                    }
+                }
             }
             o.values().for_each(|x| collect_refs(x, out));
         }
@@ -1375,6 +1388,7 @@ impl<'t, 'a> Svg<'t, 'a> {
         } else if n["type"] != "SECTION" {
             return self;
         }
+        let mut sections = Vec::new();
         while n["type"] == "SECTION"
             && let Some(parent) = self
                 .tree
@@ -1392,9 +1406,10 @@ impl<'t, 'a> Svg<'t, 'a> {
             ) {
                 break;
             }
-            layers.push(crate::to_json(node)["fillPaints"].clone());
+            sections.push(parent.clone());
             id = parent;
         }
+        layers.extend(crate::rest::stored_fills(self.tree, &sections));
         for p in layers
             .iter()
             .rev()

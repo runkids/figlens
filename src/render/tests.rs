@@ -2149,3 +2149,140 @@ fn past_the_piece_limit_a_blended_layer_still_blends_inside_its_mask_or_clip() {
     let after = vec![blur.clone(), many(MAX_PIECES), group(inside(2), true)];
     assert_eq!(draw(after), [0; 3]);
 }
+
+#[test]
+fn images_only_a_vector_region_or_a_text_range_paints_are_loaded() {
+    let image = |hash: &str| serde_json::json!([{"type": "IMAGE", "image": {"hash": hash}}]);
+    let document = serde_json::json!({"type": "FRAME", "children": [{
+        "type": "VECTOR", "fills": [{"type": "IMAGE", "imageRef": "own"}],
+        "_r": {
+            "fillPaints": image("own"),
+            "fillGeometry": [{"styleID": 1}, {"styleID": 3}],
+            "vectorStyles": [
+                {"styleID": 1, "fillPaints": image("region")},
+                {"styleID": 1, "fillPaints": image("repeated")},
+                {"styleID": 2, "fillPaints": image("unused")},
+            ],
+        },
+    }, {
+        "type": "TEXT", "styleOverrideTable": {"1": {"fills": []}},
+        "_r": {
+            "glyphs": [{"firstCharacter": 0}],
+            "characterStyleIDs": [1],
+            "styleOverrideTable": [
+                {"styleID": 1, "fillPaints": image("range")},
+                {"styleID": 1, "fillPaints": []},
+                {"styleID": 2, "fillPaints": image("unused")},
+            ],
+        },
+    }]});
+    let mut refs = Vec::new();
+    collect_refs(&document, &mut refs);
+    refs.sort();
+    assert_eq!(refs, ["own", "range", "region"]);
+}
+
+#[test]
+fn a_nested_section_is_exported_over_the_style_paints_of_its_parents() {
+    use kiwi_schema::Value as K;
+    let object =
+        |fields: Vec<(&'static str, K<'static>)>| K::Object("Test", fields.into_iter().collect());
+    let id = |s, l| object(vec![("sessionID", K::UInt(s)), ("localID", K::UInt(l))]);
+    let guid = |s, l| object(vec![("guid", id(s, l))]);
+    let paints = |color: [f32; 3], bound: bool| {
+        let [r, g, b] = color.map(K::Float);
+        let color = object(vec![("r", r), ("g", g), ("b", b), ("a", K::Float(1.0))]);
+        let mut paint = vec![("type", K::Enum("PaintType", "SOLID")), ("color", color)];
+        if bound {
+            let alias = object(vec![("alias", guid(8, 2))]);
+            paint.push(("colorVar", object(vec![("value", alias)])));
+        }
+        K::Array(vec![object(paint)])
+    };
+    // The variable is red in mode 7:1 and green in 7:2, which only the outer section sets.
+    let mode = |l, position: &'static str| {
+        object(vec![
+            ("id", id(7, l)),
+            ("sortPosition", K::String(position.into())),
+        ])
+    };
+    let set = object(vec![
+        ("type", K::Enum("NodeType", "VARIABLE_SET")),
+        (
+            "variableSetModes",
+            K::Array(vec![mode(1, "a"), mode(2, "b")]),
+        ),
+    ]);
+    let value = |l, r, g| {
+        let color = [("r", r), ("g", g), ("b", 0.0), ("a", 1.0)].map(|(k, v)| (k, K::Float(v)));
+        let data = object(vec![
+            ("dataType", K::Enum("VariableDataType", "COLOR")),
+            ("value", object(vec![("colorValue", object(color.into()))])),
+        ]);
+        object(vec![("modeID", id(7, l)), ("variableData", data)])
+    };
+    let entries = K::Array(vec![value(1, 1.0, 0.0), value(2, 0.0, 1.0)]);
+    let variable = object(vec![
+        ("type", K::Enum("NodeType", "VARIABLE")),
+        ("variableSetID", guid(8, 1)),
+        ("variableDataValues", object(vec![("entries", entries)])),
+    ]);
+    let style = object(vec![
+        ("styleType", K::Enum("StyleType", "FILL")),
+        ("fillPaints", paints([1.0, 0.0, 0.0], true)),
+    ]);
+    let modes = object(vec![
+        ("variableSetID", guid(8, 1)),
+        ("variableModeID", id(7, 2)),
+    ]);
+    let section = |parent, more: Vec<(&'static str, K<'static>)>| {
+        let mut fields = vec![
+            ("type", K::Enum("NodeType", "SECTION")),
+            ("parentIndex", parent),
+        ];
+        fields.extend(more);
+        object(fields)
+    };
+    let outer = section(
+        guid(0, 1),
+        vec![
+            ("fillPaints", paints([0.0, 0.0, 0.0], false)),
+            ("styleIdForFill", guid(9, 1)),
+            (
+                "variableModeBySetMap",
+                object(vec![("entries", K::Array(vec![modes]))]),
+            ),
+        ],
+    );
+    let inner = section(guid(1, 1), vec![]);
+    let page = object(vec![("type", K::Enum("NodeType", "CANVAS"))]);
+    let tree = Tree {
+        nodes: HashMap::from([
+            ("0:1".into(), &page),
+            ("1:1".into(), &outer),
+            ("1:2".into(), &inner),
+            ("8:1".into(), &set),
+            ("8:2".into(), &variable),
+            ("9:1".into(), &style),
+        ])
+        .into(),
+        children: HashMap::from([
+            ("0:0".into(), vec!["0:1".into()]),
+            (
+                "0:1".into(),
+                ["8:1", "8:2", "9:1", "1:1"].map(Into::into).into(),
+            ),
+            ("1:1".into(), vec!["1:2".into()]),
+        ]),
+        blobs: Vec::new().into(),
+    };
+    let prepared = Prepared {
+        document: serde_json::json!({ "document": {
+            "id": "1:2", "type": "SECTION",
+            "absoluteRenderBounds": { "x": 0, "y": 0, "width": 4, "height": 4 },
+        }}),
+        images: Default::default(),
+    };
+    let pixels = pixmap(&prepared.export_svg(&tree, 1.0).unwrap()).unwrap();
+    assert!(pixels.data().chunks_exact(4).all(|p| p == [0, 255, 0, 255]));
+}

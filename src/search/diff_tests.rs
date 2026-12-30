@@ -1592,6 +1592,40 @@ fn a_text_style_outside_the_scope_makes_coverage_partial_instead_of_unchanged() 
 }
 
 #[test]
+fn a_fill_style_of_a_text_range_outside_the_scope_makes_coverage_partial() {
+    let page = |red: f32| {
+        let color = obj(vec![("r", K::Float(red))]);
+        let row = obj(vec![
+            ("styleID", K::UInt(1)),
+            ("styleIdForFill", obj(vec![("guid", guid(20))])),
+        ]);
+        let data = obj(vec![
+            ("characters", K::String("Hi".into())),
+            ("characterStyleIDs", K::Array(vec![K::UInt(1), K::UInt(1)])),
+            ("styleOverrideTable", K::Array(vec![row])),
+        ]);
+        let paints = K::Array(vec![obj(vec![("color", color)])]);
+        doc(vec![
+            node(
+                20,
+                Some(1),
+                "RECTANGLE",
+                "Accent",
+                vec![("fillPaints", paints)],
+            ),
+            node(10, Some(1), "FRAME", "Home", vec![]),
+            node(11, Some(10), "TEXT", "Title", vec![("textData", data)]),
+        ])
+    };
+    let out = scoped(page(0.0), page(1.0), "0:10");
+    assert_eq!(out["coverage"]["complete"], false, "{out}");
+    assert_eq!(
+        out["coverage"]["reasons"][1],
+        json!({"reason": "definition_not_compared", "side": "new", "count": 1})
+    );
+}
+
+#[test]
 fn a_variable_value_change_over_the_whole_file_is_a_properties_change() {
     let out = run(bound_screen(8.0), bound_screen(12.0));
     let facets = out["frames"][0]["nodes"][0]["facets"].clone();

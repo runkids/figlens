@@ -736,6 +736,13 @@ fn build_with(
         _ => (None, false),
     };
     let libraries = libraries.unwrap_or_default();
+    // Bindings and images are read from the paints of the styles in use, as `nodes` reads them.
+    // Without room for the scan the build goes on, and paints of library styles stay unread.
+    let stop = bounds.stop;
+    let styles = relations
+        .then(|| usages::styles(tree, &mut bounds))
+        .flatten();
+    bounds.stop = stop;
     let keep_library = relations && library != Library::Skip && !library_unread;
     // Model inputs: only builds that may embed (stored and stateless full ones) pay for them.
     // Stored builds keep the model's property inputs, and so does a stateless semantic text
@@ -894,6 +901,7 @@ fn build_with(
             &mut bounds,
             relations.then_some((&mut index.unverified_links, &mut index.unread_fields)),
             keep_library.then_some(&libraries),
+            styles.as_ref(),
         ) else {
             break;
         };
