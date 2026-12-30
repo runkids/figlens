@@ -694,14 +694,14 @@ struct Builder<'t, 'a> {
 }
 
 impl Builder<'_, '_> {
-    /// `kiwi_bytes` of `v`, or `None`, ending the build, when they are more than `left` of the
-    /// `kind` limit, and `None` for all that follows, so that nothing more is measured. Asked before `v` is converted, whose JSON takes several times as much.
+    /// `kiwi_bytes` of `v`; `None`, ending the build with `error`, when they are more than `left`.
+    /// Asked before `v` is converted, whose JSON takes several times as much. Nothing more is
+    /// measured once a limit was crossed.
     fn charge(
         &self,
         v: &kiwi_schema::Value,
         left: usize,
-        kind: &str,
-        limit: usize,
+        error: impl FnOnce() -> crate::FigError,
     ) -> Option<usize> {
         if self.over.get().is_some() {
             return None;
@@ -709,15 +709,18 @@ impl Builder<'_, '_> {
         // Every value counts at least one byte, so an estimate cut short is over too.
         let bytes = crate::expand::kiwi_bytes(v, &mut left.saturating_add(1));
         if bytes > left {
-            let _ = self.over.set(crate::parse::exceeded(kind, limit));
+            let _ = self.over.set(error());
+            return None;
         }
-        (bytes <= left).then_some(bytes)
+        Some(bytes)
     }
 
     /// The fields of the stored node `id`; `None` past the layer limit.
     fn stored(&self, id: &str) -> Option<Obj> {
         let (node, limit) = (self.tree.nodes[id], self.limits.layer);
-        self.charge(node, limit, "estimated bytes of one layer", limit)?;
+        self.charge(node, limit, || {
+            crate::parse::exceeded("estimated bytes of one layer", limit)
+        })?;
         Some(object(to_json(node)))
     }
 
@@ -841,8 +844,14 @@ impl Builder<'_, '_> {
         let id = refs.get(kind)?.as_str()?;
         let paints = self.tree.nodes[id].get("fillPaints")?;
         let (copied, limit) = (self.copied.get(), self.limits.style_paints);
-        let kind = "estimated bytes copied from linked color styles in the selection";
-        let bytes = self.charge(paints, limit - copied, kind, limit)?;
+        let bytes = self.charge(paints, limit - copied, || {
+            crate::FigError::new(
+                crate::ErrorKind::ParseBudget,
+                format!(
+                    "parse budget exceeded: estimated bytes copied from linked color styles (limit {limit}); select a smaller node, or report this limit for review"
+                ),
+            )
+        })?;
         self.copied.set(copied + bytes);
         let mut paints = to_json(paints);
         bind_paints(&self.vars, Some(&mut paints), modes);

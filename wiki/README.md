@@ -15,6 +15,7 @@ The wiki holds procedures, reference and decisions, and no task needs all of it 
 | `node-index` | Changing the node index or a scoped decode built on it | `node-index.md` |
 | `parsing` | Changing untrusted container/schema/value decoding or parsing budgets | `parsing.md`, `clipboard.md` |
 | `old-files` | Changing how `.fig` files saved without ZIP are read | `old-files.md` |
+| `build-limits` | Changing what a node build may convert or copy, or its memory limits | `build-limits.md` |
 | `fig-format` | Changing decoding, emitted REST fields or variables | `fig-format.md` |
 | `instances` | Changing instance expansion: override and derived rows, component properties, constraint resizes or scale | `instances.md` |
 | `tokens` | Changing DTCG variable export, validation or interoperability | `tokens.md` |

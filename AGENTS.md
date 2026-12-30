@@ -45,6 +45,7 @@ python3 scripts/ai-context.py check     # validate paths, headings, orphans and 
 | `node-index` | Changing the node index or a scoped decode built on it |
 | `parsing` | Changing untrusted container/schema/value decoding or parsing budgets |
 | `old-files` | Changing how `.fig` files saved without ZIP are read |
+| `build-limits` | Changing what a node build may convert or copy, or its memory limits |
 | `fig-format` | Changing decoding, emitted REST fields or variables |
 | `instances` | Changing instance expansion: overrides, derived rows, properties, constraints, scale |
 | `tokens` | Changing DTCG variable export, validation or interoperability |

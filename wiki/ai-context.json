@@ -94,6 +94,14 @@
         }
       ]
     },
+    "build-limits": {
+      "description": "Changing what a node build may convert or copy, or its memory limits.",
+      "sources": [
+        {
+          "path": "wiki/build-limits.md"
+        }
+      ]
+    },
     "fig-format": {
       "description": "Changing decoding, emitted REST fields or variables.",
       "sources": [

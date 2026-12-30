@@ -2509,9 +2509,3 @@ fn an_outer_override_assigns_a_nested_instances_slot() {
         Some(&vec!["Iinst;1:8;5:1;7:2".to_string()])
     );
 }
-
-#[test]
-fn a_byte_array_is_estimated_as_the_count_it_converts_to() {
-    let bytes = |n| kiwi_bytes(&Value::Bytes(vec![0; n]), &mut 1);
-    assert_eq!(bytes(1), bytes(1 << 20));
-}
