@@ -757,11 +757,13 @@ fn summarize(
         }
     }
     if let Some(ranges) = node["styleOverrideTable"].as_object() {
-        let mut links = ranges.values().filter_map(|r| r.get("hyperlink"));
-        let kept: Vec<Value> = links
+        let mut links = ranges
+            .iter()
+            .filter_map(|(id, r)| Some((id.clone(), r.get("hyperlink")?)));
+        let kept: serde_json::Map<_, _> = links
             .by_ref()
             .take(LIST_ITEMS)
-            .map(|l| link_preview(l, detail.text_chars()))
+            .map(|(id, l)| (id, link_preview(l, detail.text_chars())))
             .collect();
         if !kept.is_empty() {
             summary["rangeHyperlinks"] = kept.into();
@@ -833,9 +835,15 @@ mod tests {
         let result = inspect(&node, false);
         assert_eq!(result["node"]["style"], node["style"]);
         let left_out = json!({"type":"URL","urlOmitted":true});
-        assert_eq!(result["node"]["rangeHyperlinks"], json!([left_out, {}]));
+        assert_eq!(
+            result["node"]["rangeHyperlinks"],
+            json!({"1":left_out,"3":{}})
+        );
         let full = inspect(&node, true);
-        assert_eq!(full["node"]["rangeHyperlinks"], json!([link(&long), {}]));
+        assert_eq!(
+            full["node"]["rangeHyperlinks"],
+            json!({"1":link(&long),"3":{}})
+        );
 
         let mut many = node.clone();
         many["styleOverrideTable"] = (0..=LIST_ITEMS)
@@ -849,7 +857,7 @@ mod tests {
             .into();
         let result = inspect(&many, false);
         assert_eq!(
-            result["node"]["rangeHyperlinks"].as_array().unwrap().len(),
+            result["node"]["rangeHyperlinks"].as_object().unwrap().len(),
             LIST_ITEMS
         );
         assert_eq!(result["truncated"], true);

@@ -1166,7 +1166,7 @@ impl Builder<'_, '_> {
     }
 
     /// The link stored in `hyperlink` as REST writes it: a link to a node the file no longer has
-    /// is `{}`, and a cleared link (stored as `{}`) or a form REST does not document is `None`.
+    /// is `{}`; `None` where `is_link` is false.
     fn hyperlink(&self, v: &Json) -> Option<Json> {
         if let Some(url) = v["url"].as_str() {
             return Some(json!({"type": "URL", "url": url}));
@@ -1693,6 +1693,12 @@ pub(crate) fn guid(v: &Json) -> Option<String> {
         v["sessionID"].as_u64()?,
         v["localID"].as_u64()?
     ))
+}
+
+/// Whether a stored `hyperlink` is a URL or names a node: not a cleared one (`{}`), nor a form
+/// REST does not document.
+fn is_link(v: &Json) -> bool {
+    v["url"].is_string() || node_guid(&v["guid"]).is_some()
 }
 
 /// `guid`, except Figma's unset id (`u32::MAX` twice), which names no node (an

@@ -27,8 +27,7 @@ const MOTION_FIELDS: &[&str] = &[
 /// The links REST does not tell: a used range without the link of its text, whose entry looks
 /// like that of a range keeping it, and a link that is neither a URL nor a node.
 fn links(k: &Obj) -> Option<Json> {
-    let set = |v: &Json| v.as_object().is_some_and(|v| !v.is_empty());
-    let other = |v: &Json| set(v) && v.get("url").is_none() && v.get("guid").is_none();
+    let other = |v: &Json| v.as_object().is_some_and(|o| !o.is_empty()) && !is_link(v);
     let text = at(k, "textData");
     let used: HashSet<u64> = text["characterStyleIDs"]
         .as_array()
@@ -43,7 +42,7 @@ fn links(k: &Obj) -> Option<Json> {
         .flatten()
         .filter(|r| {
             r.get("hyperlink")
-                .is_some_and(|v| other(v) || (set(base) && !set(v)))
+                .is_some_and(|v| other(v) || (is_link(base) && !is_link(v)))
         })
         .filter_map(|r| r["styleID"].as_u64())
         .filter(|id| used.contains(id))
@@ -58,7 +57,7 @@ fn links(k: &Obj) -> Option<Json> {
     (!sources.is_empty()).then(|| {
         json!({
             "feature":"hyperlinks","sourceFields":sources,"state":"not-emitted","styleIds":ranges,
-            "reason":"The styleOverrideTable entries named by styleIds in the node's unrepresented record do not have the link of the text, or have one that is neither a URL nor a node; REST output shows no difference from a range that keeps the link of the text.",
+            "reason":"A link that is neither a URL nor a node is left out, and a range whose link was removed looks like one that keeps the link of its text; in nodes output, styleIds in the node's _figlens.unrepresented record names such ranges in styleOverrideTable.",
         })
     })
 }
@@ -332,7 +331,20 @@ mod tests {
         assert_eq!(reported(url, cleared), Some((range.clone(), json!([2]))));
         assert_eq!(
             reported(json!({}), json!([row(1, &cms)])),
-            Some((range, json!([1])))
+            Some((range.clone(), json!([1])))
+        );
+        // The unset id names no node, and `{}` clears nothing when the text's link is left out.
+        let unset = json!({"guid":{"sessionID":u32::MAX,"localID":u32::MAX}});
+        assert_eq!(
+            reported(
+                json!({"url":"https://example.com"}),
+                json!([row(1, &unset)])
+            ),
+            Some((range.clone(), json!([1])))
+        );
+        assert_eq!(
+            reported(unset, json!([row(1, &json!({}))])),
+            Some((json!(["hyperlink"]), json!([])))
         );
         assert_eq!(
             reported(cms, json!([])),
