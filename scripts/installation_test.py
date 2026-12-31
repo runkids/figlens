@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
-from installation import environment, run, stop_process, toolchain
+from installation import environment, run, scratch, stop_process, toolchain
 from mcp_smoke import check_mcp, session
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -158,6 +158,24 @@ subprocess.run([sys.executable, '-c', sys.argv[1], *sys.argv[2:]], check=True)
                 stop_process(process)
         process.kill.assert_called_once_with()
         process.wait.assert_called_once_with(timeout=10)
+
+    def test_scratch_removal_is_tried_again_while_windows_holds_a_file(self):
+        remove = tempfile.TemporaryDirectory.cleanup
+        for refusals in [2, 99]:
+            with self.subTest(refusals=refusals), tempfile.TemporaryDirectory() as work, \
+                    patch('installation.time.sleep') as sleep, \
+                    patch.object(tempfile.TemporaryDirectory, 'cleanup', autospec=True) as cleanup:
+                cleanup.side_effect = lambda directory: (_ for _ in ()).throw(PermissionError('in use')) \
+                    if cleanup.call_count <= refusals else remove(directory)
+                if refusals == 2:
+                    with scratch(dir=work) as path:
+                        self.assertTrue(os.path.isdir(path))
+                    self.assertFalse(os.path.exists(path))
+                    self.assertEqual(sleep.call_count, 2)
+                else:
+                    with self.assertRaises(PermissionError), scratch(dir=work) as path:
+                        pass
+                cleanup.side_effect = remove
 
     def test_mcp_clean_shutdown(self):
         child = """import json, sys

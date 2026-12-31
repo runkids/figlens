@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 import traceback
-from installation import environment, run, toolchain
+from installation import environment, run, scratch, toolchain
 from mcp_smoke import check_directory, check_first_use, check_library, check_mcp, check_question, check_reuse, session, user_roots
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,7 +38,7 @@ def check_runtime(cli, mcp, cwd, env):
     before any model file, so an empty model directory must fail on the model (an error naming
     the profile), never on a missing runtime, and nothing is configured. Each entry is a CLI and
     its MCP command; Pi, OpenCode and OMP launch one of them."""
-    with tempfile.TemporaryDirectory(prefix='runtime-', dir=cwd) as temp:
+    with scratch(prefix='runtime-', dir=cwd) as temp:
         base = Path(temp)
         empty = base/'model'
         empty.mkdir()
@@ -307,7 +307,7 @@ def main():
         files = {p.name.removeprefix('package/') for p in archive.getmembers() if p.isfile()}
         assert files == required, f'Unexpected npm package files: missing={required-files}, extra={files-required}'
     node, npm = toolchain()
-    with tempfile.TemporaryDirectory(prefix='figlens-consumer-') as temp:
+    with scratch(prefix='figlens-consumer-') as temp:
         work = Path(temp)
         env = environment(work, node)
         run([node, '-e', "if (typeof fetch !== 'function') throw new Error('Native fetch is unavailable on this Node runtime')"], work, env)

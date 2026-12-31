@@ -1,8 +1,11 @@
 """Shared subprocess setup for candidate packaging and isolated installation checks."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import signal
 import subprocess
+import tempfile
+import time
 
 
 def toolchain():
@@ -30,6 +33,24 @@ def environment(work, node):
                npm_config_globalconfig=str(work/'global.npmrc'), CI='1', NO_COLOR='1',
                PATH=str(Path(node).parent) + os.pathsep + env.get('PATH', ''))
     return env
+
+
+@contextmanager
+def scratch(**options):
+    """A temporary directory. Windows can hold an executable for a moment after it exits, so a
+    refused removal is tried again for about 10 s; one that a process still holds then fails."""
+    directory = tempfile.TemporaryDirectory(**options)
+    try:
+        yield directory.name
+    finally:
+        for left in range(20, -1, -1):
+            try:
+                directory.cleanup()
+                break
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(0.5)
 
 
 def stop_process(process):
