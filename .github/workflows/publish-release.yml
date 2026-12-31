@@ -110,9 +110,10 @@ jobs:
       - name: Publish server.json
         run: |
           listed="https://registry.modelcontextprotocol.io/v0/servers/$(jq -r '.name | @uri' server.json)/versions/$(jq -r .version server.json)"
-          # A version npm has just accepted can take a moment to be readable. A listed version
-          # cannot be published again, so a rerun passes when the registry already has it.
-          for attempt in 1 2 3 4 5; do
+          # A version npm has just accepted was readable only after about 2.5 minutes in 0.15.0 and
+          # 0.15.1, so keep trying for about 10. A listed version cannot be published again, so a
+          # rerun passes when the registry already has it.
+          for attempt in $(seq 20); do
             if curl -fsS -o /dev/null "$listed"; then exit 0; fi
             ./mcp-publisher login github-oidc && ./mcp-publisher publish && exit 0
             sleep 30
