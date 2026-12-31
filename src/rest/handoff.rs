@@ -1,6 +1,6 @@
 //! Known stored semantics that the REST projection does not represent yet.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Node fields Figma Motion stores (2026 schema). `easingType` is left out, as prototype
 /// transitions use it too, and so are boolean switches, which a false value can carry.
@@ -46,6 +46,8 @@ fn links(k: &Obj) -> Option<Json> {
         })
         .filter_map(|r| r["styleID"].as_u64())
         .filter(|id| used.contains(id))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
     let mut sources = Vec::new();
     if other(base) {
@@ -327,7 +329,7 @@ mod tests {
         assert_eq!(reported(json!({}), json!([row(1, &json!({}))])), None);
         assert_eq!(reported(url.clone(), json!([row(5, &json!({}))])), None);
         // A cleared range, and links in a form REST does not document.
-        let cleared = json!([row(1, &url), row(2, &json!({}))]);
+        let cleared = json!([row(1, &url), row(2, &json!({})), row(2, &json!({}))]);
         assert_eq!(reported(url, cleared), Some((range.clone(), json!([2]))));
         assert_eq!(
             reported(json!({}), json!([row(1, &cms)])),

@@ -75,9 +75,9 @@ Each feature has a node count, reason and up to five example node IDs (at most 1
 
 A range whose link was removed and a range that keeps the text's link therefore look the same in REST. `handoffDiagnostics` still reports `hyperlinks` for that case, with the ranges in `styleIds` of the node's `_figlens.unrepresented` record, and for a link that is neither a URL nor a node (`cmsTarget` in the schema, or the unset id; neither seen in a file). `openInNewTab` is not emitted.
 
-`inspect` shows `style.hyperlink` and up to 20 `rangeHyperlinks`, keyed by the range's style id; `characterStyleOverrides` in `nodes` says which characters have it. It leaves out an address over its text preview limit (`urlOmitted: true`; `fullText` raises the limit), because a cut address leads elsewhere. No link is opened. `diff` compares the stored field, so it does not report a link that became `{}` because its target was deleted.
+`inspect` shows `style.hyperlink` and up to 20 `rangeHyperlinks`, keyed by the range's style id; `characterStyleOverrides` in `nodes` says which characters have it. `null` marks a range the diagnostic names. It leaves out an address over its text preview limit (`urlOmitted: true`; `fullText` raises the limit), because a cut address leads elsewhere. No link is opened. `diff` compares the stored field, not the emitted one.
 
-Evidence (2026-12-31): a file made for this in Figma, against `exportAsync({format: "JSON_REST_V1"})` of the same version. 26 texts the rules were written from and 14 on a page made afterwards had the same links and ranges: URL, `mailto:`, a 1,520 character and a non-ASCII address, node links on the same and another page, deleted targets, removed links, text styles, and overrides in nested instances. The REST API itself was not called.
+Evidence (2026-12-31): a file made for this in Figma, against `exportAsync({format: "JSON_REST_V1"})` of the same version. 26 texts the rules were written from and 14 on a page made afterwards had the same links and ranges: URL, `mailto:`, a 1,520 character and a non-ASCII address, node links on the same and another page, deleted targets, removed links, text styles, and overrides in nested instances. An address with a query string was not among them, and the REST API itself was not called.
 
 ## Extended variable collections
 

@@ -757,9 +757,19 @@ fn summarize(
         }
     }
     if let Some(ranges) = node["styleOverrideTable"].as_object() {
-        let mut links = ranges
-            .iter()
-            .filter_map(|(id, r)| Some((id.clone(), r.get("hyperlink")?)));
+        // `null` for a range the diagnostic names: it does not have the link of the text.
+        let unlinked: Vec<String> = node["_figlens"]["unrepresented"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["styleIds"].as_array())
+            .flatten()
+            .map(Value::to_string)
+            .collect();
+        let mut links = ranges.iter().filter_map(|(id, r)| {
+            let unlinked = unlinked.contains(id).then_some(&Value::Null);
+            Some((id.clone(), r.get("hyperlink").or(unlinked)?))
+        });
         let kept: serde_json::Map<_, _> = links
             .by_ref()
             .take(LIST_ITEMS)
@@ -824,7 +834,8 @@ mod tests {
         let link = |url: &str| json!({"type":"URL","url":url});
         let node = json!({"id":"1:1","type":"TEXT","characters":"Title",
             "style":{"hyperlink":{"type":"NODE","nodeID":"1:2"}},
-            "styleOverrideTable":{"1":{"hyperlink":link(&long)},"2":{"fontWeight":700},"3":{"hyperlink":{}}}});
+            "styleOverrideTable":{"1":{"hyperlink":link(&long)},"2":{"fontWeight":700},"3":{"hyperlink":{}},"4":{}},
+            "_figlens":{"unrepresented":[{"feature":"hyperlinks","styleIds":[4]}]}});
         let inspect = |node: &Value, full_text| {
             let detail = Detail {
                 full_text,
@@ -837,12 +848,12 @@ mod tests {
         let left_out = json!({"type":"URL","urlOmitted":true});
         assert_eq!(
             result["node"]["rangeHyperlinks"],
-            json!({"1":left_out,"3":{}})
+            json!({"1":left_out,"3":{},"4":null})
         );
         let full = inspect(&node, true);
         assert_eq!(
             full["node"]["rangeHyperlinks"],
-            json!({"1":link(&long),"3":{}})
+            json!({"1":link(&long),"3":{},"4":null})
         );
 
         let mut many = node.clone();
