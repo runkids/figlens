@@ -734,7 +734,7 @@ checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
 
 [[package]]
 name = "figlens"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "candle-core",
  "candle-nn",
