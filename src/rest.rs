@@ -1165,6 +1165,20 @@ impl Builder<'_, '_> {
         !ids(a).is_disjoint(&ids(b))
     }
 
+    /// The link stored in `hyperlink` as REST writes it: a link to a node the file no longer has
+    /// is `{}`, and a cleared link (stored as `{}`) or a form REST does not document is `None`.
+    fn hyperlink(&self, v: &Json) -> Option<Json> {
+        if let Some(url) = v["url"].as_str() {
+            return Some(json!({"type": "URL", "url": url}));
+        }
+        let id = node_guid(&v["guid"])?;
+        Some(if self.tree.nodes.contains_key(&id) {
+            json!({"type": "NODE", "nodeID": id})
+        } else {
+            json!({})
+        })
+    }
+
     /// `characterStyleOverrides`, `styleOverrideTable`, `lineTypes` and `lineIndentations`.
     /// An override entry lists the fields its kiwi entry sets; one that applies a text style
     /// lists the style's fields too.
@@ -1225,6 +1239,9 @@ impl Builder<'_, '_> {
             }
             if let Some(v) = fields.get("isOverrideOverTextStyle") {
                 entry.insert("isOverrideOverTextStyle".into(), v.clone());
+            }
+            if let Some(link) = fields.get("hyperlink").and_then(|v| self.hyperlink(v)) {
+                entry.insert("hyperlink".into(), link);
             }
             if let Some(id) = style {
                 entry.insert("inheritTextStyleId".into(), json!(id));
@@ -1406,6 +1423,9 @@ impl Builder<'_, '_> {
             }
         }
         if kind == "TEXT" {
+            if let Some(link) = self.hyperlink(at(&kiwi, "hyperlink")) {
+                out["style"]["hyperlink"] = link;
+            }
             self.text_overrides(&kiwi, scale, &mut out);
         }
         let mut styles = self.style_refs(&kiwi);
@@ -3184,6 +3204,69 @@ mod tests {
                 &ranges["2"]["fontWeight"],
             ];
             assert_eq!(json!(weights), json!([own, 850, 900]), "{id}");
+        }
+    }
+
+    /// Every form as Figma's own JSON_REST_V1 export of the same file writes it.
+    #[test]
+    fn text_links_are_emitted_on_the_text_and_its_ranges() {
+        use kiwi_schema::Value as K;
+        let object = |fields: Vec<(&'static str, K<'static>)>| {
+            K::Object("Test", fields.into_iter().collect())
+        };
+        let to = |local| {
+            let id = object(vec![("sessionID", K::UInt(9)), ("localID", K::UInt(local))]);
+            object(vec![("guid", id)])
+        };
+        let url = |u: &'static str| object(vec![("url", K::String(u.into()))]);
+        let row = |id, link| object(vec![("styleID", K::UInt(id)), ("hyperlink", link)]);
+        let text = |link| {
+            let rows = vec![
+                row(1, url("https://example.com/a")),
+                row(2, to(1)),
+                row(3, to(8)),
+                row(4, object(vec![])),
+                row(5, url("https://example.com/unused")),
+            ];
+            object(vec![
+                ("type", K::Enum("NodeType", "TEXT")),
+                ("hyperlink", link),
+                (
+                    "textData",
+                    object(vec![
+                        ("characters", K::String("abcde".into())),
+                        ("characterStyleIDs", K::Array((0..5).map(K::UInt).collect())),
+                        ("styleOverrideTable", K::Array(rows)),
+                    ]),
+                ),
+            ])
+        };
+        let frame = object(vec![("type", K::Enum("NodeType", "FRAME"))]);
+        let whole = "https://example.com/whole";
+        // 9:8 is in no node: the target was deleted.
+        for (link, style) in [
+            (url(whole), json!({"type": "URL", "url": whole})),
+            (to(1), json!({"type": "NODE", "nodeID": "9:1"})),
+            (to(8), json!({})),
+            (object(vec![]), Json::Null),
+        ] {
+            let text = text(link);
+            let tree = Tree {
+                nodes: HashMap::from([("1:1".into(), &text), ("9:1".into(), &frame)]).into(),
+                children: HashMap::new(),
+                blobs: Vec::new().into(),
+            };
+            let node = &render_nodes(&tree, "1:1")["document"];
+            assert_eq!(node["style"]["hyperlink"], style);
+            assert_eq!(
+                node["styleOverrideTable"],
+                json!({
+                    "1": {"hyperlink": {"type": "URL", "url": "https://example.com/a"}},
+                    "2": {"hyperlink": {"type": "NODE", "nodeID": "9:1"}},
+                    "3": {"hyperlink": {}},
+                    "4": {},
+                })
+            );
         }
     }
 

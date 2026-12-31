@@ -68,6 +68,14 @@ fn text_preview(summary: &mut Value, text: &str, limit: usize) {
     }
 }
 
+/// A text link; an address over `limit` is left out, since a cut one would lead elsewhere.
+fn link_preview(link: &Value, limit: usize) -> Value {
+    match link["url"].as_str() {
+        Some(url) if cut(url, limit).1 => json!({"type": link["type"], "urlOmitted": true}),
+        _ => link.clone(),
+    }
+}
+
 /// An annotation with its plain `label` cut like a text preview and at most `LIST_ITEMS` `properties`;
 /// `labelMarkdown` stays in nodes.
 fn annotation_preview(annotation: &Value, limit: usize, truncated: &mut bool) -> Value {
@@ -744,6 +752,21 @@ fn summarize(
                 summary["style"][key] = value.clone();
             }
         }
+        if let Some(link) = style.get("hyperlink") {
+            summary["style"]["hyperlink"] = link_preview(link, detail.text_chars());
+        }
+    }
+    if let Some(ranges) = node["styleOverrideTable"].as_object() {
+        let mut links = ranges.values().filter_map(|r| r.get("hyperlink"));
+        let kept: Vec<Value> = links
+            .by_ref()
+            .take(LIST_ITEMS)
+            .map(|l| link_preview(l, detail.text_chars()))
+            .collect();
+        if !kept.is_empty() {
+            summary["rangeHyperlinks"] = kept.into();
+        }
+        *truncated |= links.next().is_some();
     }
     let children = node["children"]
         .as_array()
@@ -791,6 +814,51 @@ mod tests {
             &Detail::default(),
         );
         assert!(absent["node"].get("style").is_none());
+    }
+
+    #[test]
+    fn inspect_shows_text_links_and_never_a_cut_address() {
+        let long = format!("https://example.com/{}", "x".repeat(TEXT_CHARS));
+        let link = |url: &str| json!({"type":"URL","url":url});
+        let node = json!({"id":"1:1","type":"TEXT","characters":"Title",
+            "style":{"hyperlink":{"type":"NODE","nodeID":"1:2"}},
+            "styleOverrideTable":{"1":{"hyperlink":link(&long)},"2":{"fontWeight":700},"3":{"hyperlink":{}}}});
+        let inspect = |node: &Value, full_text| {
+            let detail = Detail {
+                full_text,
+                ..Detail::default()
+            };
+            inspect_document(node, 0, &detail)
+        };
+        let result = inspect(&node, false);
+        assert_eq!(result["node"]["style"], node["style"]);
+        let left_out = json!({"type":"URL","urlOmitted":true});
+        assert_eq!(result["node"]["rangeHyperlinks"], json!([left_out, {}]));
+        let full = inspect(&node, true);
+        assert_eq!(full["node"]["rangeHyperlinks"], json!([link(&long), {}]));
+
+        let mut many = node.clone();
+        many["styleOverrideTable"] = (0..=LIST_ITEMS)
+            .map(|i| {
+                (
+                    i.to_string(),
+                    json!({"hyperlink":link("https://example.com")}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        let result = inspect(&many, false);
+        assert_eq!(
+            result["node"]["rangeHyperlinks"].as_array().unwrap().len(),
+            LIST_ITEMS
+        );
+        assert_eq!(result["truncated"], true);
+        let plain = json!({"id":"1:1","type":"TEXT","styleOverrideTable":{"2":{"fontWeight":700}}});
+        assert!(
+            inspect(&plain, false)["node"]
+                .get("rangeHyperlinks")
+                .is_none()
+        );
     }
 
     #[test]
