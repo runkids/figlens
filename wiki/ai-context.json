@@ -94,6 +94,14 @@
         }
       ]
     },
+    "value-depth": {
+      "description": "Changing how deep a decoded value may nest.",
+      "sources": [
+        {
+          "path": "wiki/value-depth.md"
+        }
+      ]
+    },
     "build-limits": {
       "description": "Changing what a node build may convert or copy, or its memory limits.",
       "sources": [

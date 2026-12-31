@@ -144,6 +144,9 @@ const VISITS: usize = 1 << 16;
 /// truncated; its digest still decides whether it changed.
 const FIELD_VALUE: usize = 512;
 const RECORD_VALUES: usize = 4 * 1024;
+/// Levels a retained value may nest: a stored one is read back by `serde_json`, which refuses
+/// more than 128, a few of them its record's own. A deeper value is dropped like a larger one.
+const FIELD_DEPTH: usize = 64;
 /// Largest estimated field converted and digested; a larger one is `unread`. Laid-out text
 /// holds about 400 bytes a glyph, so it gets room for a long text layer (`VISITS` still caps it).
 const FIELD_BYTES: usize = 64 * 1024;
@@ -173,7 +176,7 @@ pub(crate) struct Field {
     /// Whether the read value holds a file-local GUID (a variable, mode, property or node id),
     /// which no other file shares; library fingerprints read such a field as unsupported.
     pub(crate) local: bool,
-    /// The value, when it fit `FIELD_VALUE` and the record's `RECORD_VALUES`.
+    /// The value, when it fit `FIELD_VALUE`, `FIELD_DEPTH` and the record's `RECORD_VALUES`.
     value: Option<Json>,
 }
 
@@ -273,6 +276,15 @@ fn guid(v: &Json) -> bool {
             (o.contains_key("sessionID") && o.contains_key("localID")) || o.values().any(guid)
         }
         _ => false,
+    }
+}
+
+/// Whether `v` nests at most `levels` lists and objects.
+fn nests_within(v: &Json, levels: usize) -> bool {
+    match v {
+        Json::Array(a) => levels > 0 && a.iter().all(|x| nests_within(x, levels - 1)),
+        Json::Object(o) => levels > 0 && o.values().all(|x| nests_within(x, levels - 1)),
+        _ => true,
     }
 }
 
@@ -512,7 +524,9 @@ pub(super) fn facets(
             }
             // Bytes and an array of bytes hash alike: their length, then each byte.
             blobs.into_iter().for_each(|b| raw_bytes(b, &mut hash));
-            let fits = len <= FIELD_VALUE && kept + len <= RECORD_VALUES;
+            let fits = len <= FIELD_VALUE
+                && kept + len <= RECORD_VALUES
+                && nests_within(json, FIELD_DEPTH);
             let held = FIELD_META + key.len() + if fits { held_value(json, len) } else { 0 };
             if !bounds.charge(0, held) {
                 return None;

@@ -22,9 +22,10 @@ pub(crate) struct Limits {
     pub items: usize,
 }
 
-// Initial safety ceilings, not a calibration against representative large designs.
+// Safety ceilings, not a calibration against representative large designs. The depth comes from a
+// stack measurement: `wiki/value-depth.md`.
 pub(crate) const VALUES: Limits = Limits {
-    depth: 64,
+    depth: 384,
     items: 16_777_216,
 };
 
@@ -479,6 +480,34 @@ mod tests {
         );
         message(&schema, 0, &[7], Limits { depth: 3, items: 3 }).unwrap();
         assert!(Value::decode(&schema, 0, &[7]).is_ok());
+    }
+
+    #[test]
+    fn the_default_depth_accepts_its_limit_and_refuses_one_more() {
+        // Each message holds the next one, so a chain of N messages is N levels deep.
+        let schema = Schema::new(vec![Def::new(
+            "Level".into(),
+            DefKind::Message,
+            vec![field("child", 0, false)],
+        )]);
+        // A debug build takes over four times the stack of a release one, and for this shape, the
+        // most costly one, that is more than a test thread has.
+        let run = |levels: usize| {
+            let mut bytes = vec![1; levels - 1];
+            bytes.extend(vec![0; levels]);
+            let accepted = message(&schema, 0, &bytes, VALUES).is_ok();
+            accepted && Value::decode(&schema, 0, &bytes).is_ok()
+        };
+        let results = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(8 << 20)
+                .spawn_scoped(scope, || [383, 384, 385].map(run))
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        assert_eq!(VALUES.depth, 384);
+        assert_eq!(results, [true, true, false]);
     }
 
     #[test]

@@ -2374,6 +2374,51 @@ fn stored_generations_diff_exactly_like_the_live_trees() {
     assert_eq!(unstamped(stored.unwrap()), unstamped(live));
 }
 
+/// `serde_json` reads at most 128 levels, so a short value that nests more would be stored and
+/// then make its whole generation unreadable.
+#[test]
+fn a_short_value_that_nests_deeply_is_not_kept_and_its_generation_still_compares() {
+    // 63 links serialize to 508 bytes, within `FIELD_VALUE`, and 31 nest `FIELD_DEPTH` levels.
+    for (links, kept) in [(31, true), (32, false), (63, false)] {
+        let mut nested = obj(vec![]);
+        for _ in 0..links {
+            nested = obj(vec![("a", K::Array(vec![nested]))]);
+        }
+        let layer = |red| {
+            let deep = ("prototypeInteractions", K::Array(vec![nested.clone()]));
+            doc(vec![node(
+                10,
+                Some(1),
+                "FRAME",
+                "Home",
+                vec![fill(red), deep],
+            )])
+        };
+        let (old, new) = (layer(0.0), layer(1.0));
+        let (a, b) = (Tree::new(&old), Tree::new(&new));
+        let conn = saved(&[&a, &b], "0:0");
+        let stored: Vec<u8> = conn
+            .query_row(
+                "SELECT blob FROM facets WHERE gen = 1 AND CAST(blob AS TEXT) LIKE '%prototype%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let facets = decode(std::str::from_utf8(&stored).unwrap(), &mut 0).unwrap();
+        let field = facets
+            .fields
+            .iter()
+            .find(|f| f.key == "prototypeInteractions")
+            .unwrap();
+        assert!(field.digest.is_some(), "{links}");
+        assert_eq!(field.value.is_some(), kept, "{links}");
+        let source = json!({"sourceId": "local:a", "snapshotId": "sha256:a"});
+        let out = stored_diff(&conn, (1, source.clone()), (2, source), &req(LIMIT, None)).unwrap();
+        assert_eq!(out["coverage"]["changes"], 1, "{out}");
+        assert_eq!(out["coverage"]["complete"], true, "{out}");
+    }
+}
+
 #[test]
 fn stored_generations_report_an_outside_definition_like_the_live_trees() {
     outside_parity(styled(12.0), styled(16.0), "0:10");

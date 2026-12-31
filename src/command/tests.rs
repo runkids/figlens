@@ -504,9 +504,10 @@ fn parse_budget_failure_is_a_tool_error_and_mcp_keeps_serving() {
 
     let dir = TestDir::new();
     let file = dir.join("finite-depth.fig");
-    // A tiny acyclic chain of 65 messages crosses the default depth of 64.
+    // 193 messages, each in a list of the one before: with the lists, 385 levels, one more than the
+    // default depth. A list takes less stack than a message, so a debug build has room for them.
     // This is finite ordinary data, not a cyclic schema or a crash payload.
-    let levels = 65;
+    let levels = 193;
     let schema = Schema::new(
         (0..levels)
             .map(|level| {
@@ -521,9 +522,9 @@ fn parse_budget_failure_is_a_tool_error_and_mcp_keeps_serving() {
                         vec![]
                     } else {
                         vec![Field {
-                            name: "child".into(),
+                            name: "children".into(),
                             type_id: level + 1,
-                            is_array: false,
+                            is_array: true,
                             value: 1,
                         }]
                     },
@@ -531,7 +532,8 @@ fn parse_budget_failure_is_a_tool_error_and_mcp_keeps_serving() {
             })
             .collect(),
     );
-    let mut bytes = vec![1; (levels - 1) as usize];
+    // A field and a length of one for each list, and then the end of each message.
+    let mut bytes = vec![1; 2 * (levels - 1) as usize];
     bytes.extend(vec![0; levels as usize]);
     let mut canvas = b"fig-kiwi".to_vec();
     canvas.extend(106u32.to_le_bytes());
@@ -580,7 +582,7 @@ fn parse_budget_failure_is_a_tool_error_and_mcp_keeps_serving() {
         replies[0]["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("parse budget exceeded: value depth (limit 64)")
+            .contains("parse budget exceeded: value depth (limit 384)")
     );
     assert_eq!(replies[1]["result"], serde_json::json!({}));
     assert_eq!(replies[2]["result"]["isError"], false);

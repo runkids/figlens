@@ -715,3 +715,94 @@ fn two_saves_of_an_old_file_differ_only_in_what_changed() {
     // The blobs moved, and nothing that a reader sees did.
     assert_eq!(reply["frames"], serde_json::json!([]), "{reply}");
 }
+
+/// A frame with an action that sets a variable to `((1 + 1) + 1) + ...`, and a plain frame.
+fn expression_document(nested: usize) -> Document {
+    let data = |value: V| obj("VariableData", [("value", value)]);
+    let one = || data(obj("VariableAnyValue", [("floatValue", Value::Float(1.0))]));
+    let mut sum = one();
+    for _ in 0..nested {
+        let expression = obj(
+            "Expression",
+            [
+                (
+                    "expressionFunction",
+                    Value::Enum("ExpressionFunction", "ADDITION"),
+                ),
+                ("expressionArguments", Value::Array(vec![sum, one()])),
+            ],
+        );
+        sum = data(obj("VariableAnyValue", [("expressionValue", expression)]));
+    }
+    let action = obj(
+        "PrototypeAction",
+        [
+            (
+                "connectionType",
+                Value::Enum("ConnectionType", "SET_VARIABLE"),
+            ),
+            ("targetVariableData", sum),
+        ],
+    );
+    let interaction = obj(
+        "PrototypeInteraction",
+        [("actions", Value::Array(vec![action]))],
+    );
+    document(&obj(
+        "Message",
+        [(
+            "nodeChanges",
+            Value::Array(vec![
+                node((0, 0), None, "DOCUMENT", []),
+                node((0, 1), Some((0, 0)), "CANVAS", []),
+                node(
+                    (0, 2),
+                    Some((0, 1)),
+                    "FRAME",
+                    [("prototypeInteractions", Value::Array(vec![interaction]))],
+                ),
+                node(
+                    (0, 3),
+                    Some((0, 1)),
+                    "FRAME",
+                    [("fillPaints", solid(1.0, []))],
+                ),
+            ]),
+        )],
+    ))
+}
+
+/// Each expression takes four levels of the value, and the shell around it takes ten.
+#[test]
+fn a_long_prototype_expression_does_not_hide_the_file() {
+    // A debug build on arm64 needs about 1.8 MiB for the deepest one, close to all of a test
+    // thread's 2 MiB, and an overflow aborts the whole test run.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            let short = expression_document(1);
+            let message = short.message().unwrap();
+            let expected = json(&Tree::new(&message), "0:3");
+            // 87 is the deepest one that a report of a real design gives, and 93 the deepest
+            // accepted.
+            for nested in [13, 14, 87, 93] {
+                let document = expression_document(nested);
+                assert_same(&document, &[]);
+                let message = document.message().unwrap();
+                assert_eq!(json(&Tree::new(&message), "0:3"), expected, "{nested}");
+            }
+            let deep = expression_document(94);
+            for error in [
+                deep.message().err().unwrap().to_string(),
+                deep.lazy_nodes().err().unwrap().to_string(),
+            ] {
+                assert!(
+                    error.starts_with("parse budget exceeded: value depth (limit 384)"),
+                    "{error}"
+                );
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
