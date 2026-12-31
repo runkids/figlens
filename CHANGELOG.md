@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.1](https://github.com/runkids/figlens/compare/v0.15.0...v0.15.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **bundle:** cancel interrupted CLI writes safely ([#324](https://github.com/runkids/figlens/issues/324)) ([2b56c05](https://github.com/runkids/figlens/commit/2b56c0559fa4154dc46ddf9c29d84b9b8cb4ed06))
+* **parsing:** read a file with a long prototype expression ([#328](https://github.com/runkids/figlens/issues/328)) ([974ea92](https://github.com/runkids/figlens/commit/974ea9295d9826c9dd5d419fd5917d86d65c4689))
+* **render:** export a section without a margin or what is around it ([#326](https://github.com/runkids/figlens/issues/326)) ([fd7df58](https://github.com/runkids/figlens/commit/fd7df582a0c4845afa12e86b3bceb80dbab0d56f))
+
 ## [0.15.0](https://github.com/runkids/figlens/compare/v0.14.7...v0.15.0) (2026-12-30)
 
 
