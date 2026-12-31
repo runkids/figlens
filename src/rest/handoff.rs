@@ -59,7 +59,7 @@ fn links(k: &Obj) -> Option<Json> {
     (!sources.is_empty()).then(|| {
         json!({
             "feature":"hyperlinks","sourceFields":sources,"state":"not-emitted","styleIds":ranges,
-            "reason":"A link that is neither a URL nor a node is left out, and a range whose link was removed looks like one that keeps the link of its text; in nodes output, styleIds in the node's _figlens.unrepresented record names such ranges in styleOverrideTable.",
+            "reason":"A link that is neither a URL nor a node is left out, and a range whose link was removed looks like one that keeps the link of its text; in nodes output, styleIds in the node's _figlens.unrepresented record names both kinds of range in styleOverrideTable.",
         })
     })
 }

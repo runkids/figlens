@@ -757,7 +757,7 @@ fn summarize(
         }
     }
     if let Some(ranges) = node["styleOverrideTable"].as_object() {
-        // `null` for a range the diagnostic names: it does not have the link of the text.
+        // `null` for a range the diagnostic names: its link was removed or is of an unknown kind.
         let unlinked: Vec<String> = node["_figlens"]["unrepresented"]
             .as_array()
             .into_iter()
