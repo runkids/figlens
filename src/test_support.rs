@@ -1,19 +1,24 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(crate) struct TestDir(PathBuf);
 
 impl TestDir {
     pub(crate) fn new() -> Self {
+        // One counter for the process: a name is not taken again after its directory is dropped, so
+        // a test running beside its owner cannot bring the path back.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         std::fs::create_dir_all("samples").unwrap();
-        let mut next = 0;
+        let mut denied = 0;
         loop {
+            let next = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = PathBuf::from(format!("samples/test-{}-{next}", std::process::id()));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Self(path),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => next += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 // Windows denies a name whose earlier directory is still being deleted.
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && next < 64 => {
-                    next += 1
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && denied < 64 => {
+                    denied += 1
                 }
                 Err(e) => panic!("{}: {e}", path.display()),
             }
@@ -73,6 +78,7 @@ fn directories_keep_their_own_files_and_cleanup() {
     let second_path = second.0.clone();
     drop(second);
     assert!(!second_path.exists());
+    assert_ne!(TestDir::new().0, second_path);
     assert_eq!(
         std::fs::read_to_string(first.join("owner")).unwrap(),
         "first"
