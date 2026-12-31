@@ -111,7 +111,8 @@ usage:
                                              path lists the node's ancestors from the document
                                              down ([{id, name}], as in find), sublayers included;
                                              depth 1 (0-10), at most 200 nodes, 200 characters per text;
-                                             recorded text resize/truncation/decoration and known handoff gaps;
+                                             recorded text resize/truncation/decoration, text links (rangeHyperlinks:
+                                             by style id; nodes maps ids to characters) and known handoff gaps;
                                              Dev Mode annotations (label previews) and Ready for dev devStatus;
                                              childSpacing: derived marks gaps that are coordinates, not auto-layout;
                                              --images adds source pixels/bytes and source-pixel crop rectangles

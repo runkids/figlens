@@ -1,6 +1,6 @@
 //! Known stored semantics that the REST projection does not represent yet.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Node fields Figma Motion stores (2026 schema). `easingType` is left out, as prototype
 /// transitions use it too, and so are boolean switches, which a false value can carry.
@@ -24,8 +24,52 @@ const MOTION_FIELDS: &[&str] = &[
     "styleAnimations",
 ];
 
+/// The links REST does not tell: a used range without the link of its text, whose entry looks
+/// like that of a range keeping it, and a link that is neither a URL nor a node.
+fn links(k: &Obj) -> Option<Json> {
+    let other = |v: &Json| v.as_object().is_some_and(|o| !o.is_empty()) && !is_link(v);
+    let text = at(k, "textData");
+    let used: HashSet<u64> = text["characterStyleIDs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_u64)
+        .collect();
+    let base = at(k, "hyperlink");
+    let ranges: Vec<u64> = text["styleOverrideTable"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| {
+            r.get("hyperlink")
+                .is_some_and(|v| other(v) || (is_link(base) && !is_link(v)))
+        })
+        .filter_map(|r| r["styleID"].as_u64())
+        .filter(|id| used.contains(id))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut sources = Vec::new();
+    if other(base) {
+        sources.push("hyperlink");
+    }
+    if !ranges.is_empty() {
+        sources.push("textData.styleOverrideTable[].hyperlink");
+    }
+    (!sources.is_empty()).then(|| {
+        json!({
+            "feature":"hyperlinks","sourceFields":sources,"state":"not-emitted","styleIds":ranges,
+            "reason":"A link that is neither a URL nor a node is left out, and a range whose link was removed looks like one that keeps the link of its text; in nodes output, styleIds in the node's _figlens.unrepresented record names both kinds of range in styleOverrideTable.",
+        })
+    })
+}
+
 pub(super) fn fields(k: &Obj, kind: &str, parent: Option<&Obj>, out: &mut Obj) {
-    let mut diagnostics = Vec::new();
+    let mut diagnostics: Vec<Json> = (kind == "TEXT")
+        .then(|| links(k))
+        .flatten()
+        .into_iter()
+        .collect();
     let mut add = |feature, sources: Vec<&str>, reason| {
         if !sources.is_empty() {
             diagnostics.push(json!({"feature":feature,"sourceFields":sources,"state":"not-emitted","reason":reason}));
@@ -39,25 +83,6 @@ pub(super) fn fields(k: &Obj, kind: &str, parent: Option<&Obj>, out: &mut Obj) {
                 "Saved vertical text trim is not emitted; glyph placement alone does not describe implementation metrics.",
             );
         }
-        let link = |v: &Json| v.as_object().is_some_and(|v| !v.is_empty());
-        let base = link(at(k, "hyperlink"));
-        let range = at(k, "textData")["styleOverrideTable"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|r| link(&r["hyperlink"]) || (base && r.get("hyperlink").is_some()));
-        let mut sources = Vec::new();
-        if base {
-            sources.push("hyperlink");
-        }
-        if range {
-            sources.push("textData.styleOverrideTable[].hyperlink");
-        }
-        add(
-            "hyperlinks",
-            sources,
-            "Saved base/range hyperlink destinations and cleared ranges are not emitted; no destination is inferred or opened.",
-        );
         let lines = at(k, "textData")["lines"].as_array();
         let sources = [
             ("listStartOffset", "textData.lines[].listStartOffset"),
@@ -279,9 +304,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_links_that_rest_output_does_not_tell_are_reported() {
+        let url = json!({"url":"https://example.com"});
+        let cms = json!({"cmsTarget":{}});
+        let reported = |base: Json, rows: Json| {
+            let text = json!({"characterStyleIDs":[0,1,2],"styleOverrideTable":rows});
+            let mut out = Obj::new();
+            fields(
+                &object(json!({"hyperlink":base,"textData":text})),
+                "TEXT",
+                None,
+                &mut out,
+            );
+            let item = &out.get("_figlens")?["unrepresented"][0];
+            Some((item["sourceFields"].clone(), item["styleIds"].clone()))
+        };
+        let row = |id: u64, link: &Json| json!({"styleID":id,"hyperlink":link});
+        let range = json!(["textData.styleOverrideTable[].hyperlink"]);
+        // Emitted, or nothing to tell apart: no link to clear, or a row no character uses.
+        assert_eq!(
+            reported(url.clone(), json!([row(1, &url), {"styleID":2}])),
+            None
+        );
+        assert_eq!(reported(json!({}), json!([row(1, &json!({}))])), None);
+        assert_eq!(reported(url.clone(), json!([row(5, &json!({}))])), None);
+        // A cleared range, and links in a form REST does not document.
+        let cleared = json!([row(1, &url), row(2, &json!({})), row(2, &json!({}))]);
+        assert_eq!(reported(url, cleared), Some((range.clone(), json!([2]))));
+        assert_eq!(
+            reported(json!({}), json!([row(1, &cms)])),
+            Some((range.clone(), json!([1])))
+        );
+        // The unset id names no node, and `{}` clears nothing when the text's link is left out.
+        let unset = json!({"guid":{"sessionID":u32::MAX,"localID":u32::MAX}});
+        assert_eq!(
+            reported(
+                json!({"url":"https://example.com"}),
+                json!([row(1, &unset)])
+            ),
+            Some((range.clone(), json!([1])))
+        );
+        assert_eq!(
+            reported(unset, json!([row(1, &json!({}))])),
+            Some((json!(["hyperlink"]), json!([])))
+        );
+        assert_eq!(
+            reported(cms, json!([])),
+            Some((json!(["hyperlink"]), json!([])))
+        );
+    }
+
+    #[test]
     fn recorded_losses_have_counts_bounded_examples_and_explicit_coverage() {
         let k = object(
-            json!({"leadingTrim":"CAP_HEIGHT","hyperlink":{"url":"https://example.com"},"textData":{"styleOverrideTable":[{"hyperlink":{}}],"lines":[{"lineType":"ORDERED_LIST","listStartOffset":2}]},"stackMode":"GRID","gridAutoTracks":"ROWS","isSlotContent":true}),
+            json!({"leadingTrim":"CAP_HEIGHT","hyperlink":{"url":"https://example.com"},"textData":{"characterStyleIDs":[1],"styleOverrideTable":[{"styleID":1,"hyperlink":{}}],"lines":[{"lineType":"ORDERED_LIST","listStartOffset":2}]},"stackMode":"GRID","gridAutoTracks":"ROWS","isSlotContent":true}),
         );
         let mut inventory = Inventory::default();
         for n in 0..7 {

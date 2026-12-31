@@ -75,4 +75,4 @@ Bundle files, batch mode, the font inventory and `verify` are in the `bundle` to
 
 ## Field references
 
-[Semantics and handoff gaps](semantics.md), [variants](states.md), [prototype evidence](prototype.md); Figma comparison pending.
+[Semantics, text links, gaps](semantics.md), [variants](states.md), [prototype evidence](prototype.md); Figma comparison pending.
