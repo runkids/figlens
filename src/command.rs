@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use figlens::expand::plugin_type;
 use figlens::export::SvgIndex;
@@ -542,6 +543,17 @@ impl Command {
     }
 
     pub fn execute(self, tree: &Tree, fig: &Path) -> Result<Output, Box<dyn Error>> {
+        self.execute_until(tree, fig, None)
+    }
+
+    /// `execute` with an optional caller-owned cancellation flag (CLI signal handling supplies
+    /// `signals::INTERRUPTED` of `main.rs`; other callers pass `None`).
+    pub fn execute_until(
+        self,
+        tree: &Tree,
+        fig: &Path,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Output, Box<dyn Error>> {
         let pretty = |value| Output::Json {
             value,
             pretty: true,
@@ -796,7 +808,7 @@ impl Command {
                         .or_else(|| node.split_once("/file/"))
                         .and_then(|(_, rest)| rest.split('/').next())
                 });
-                let warnings = figlens::bundle::write_with_states(
+                let warnings = figlens::bundle::write_with_states_until(
                     tree,
                     fig,
                     decoded.filter(|_| hash_source),
@@ -805,6 +817,7 @@ impl Command {
                     &id,
                     &out,
                     states,
+                    cancel,
                 )?;
                 compact(
                     json!({ "nodeId": id, "path": out.to_string_lossy(), "warnings": warnings }),

@@ -3,8 +3,8 @@
 //! renders of composited images and a reference render, listed in `manifest.json`.
 
 use std::error::Error;
-use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
 use serde_json::{Value as Json, json};
@@ -173,6 +173,33 @@ struct File_ {
     node: Option<String>,
 }
 
+fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), Box<dyn Error>> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(crate::FigError::new(crate::ErrorKind::Cancelled, "bundle interrupted").into());
+    }
+    Ok(())
+}
+
+/// Test builds only: `FIGLENS_TEST_HOLD=<stage>:<file>` keeps the bundle in `stage` while
+/// `file` exists and creates `<file>.reached` when it gets there, so process tests can cancel
+/// during asset rendering instead of ZIP writing.
+fn hold(stage: &str) {
+    #[cfg(debug_assertions)]
+    if let Some((at, file)) = std::env::var("FIGLENS_TEST_HOLD")
+        .ok()
+        .as_deref()
+        .and_then(|v| v.split_once(':'))
+        && at == stage
+    {
+        let _ = std::fs::write(format!("{file}.reached"), "");
+        let start = std::time::Instant::now();
+        while Path::new(file).exists() && start.elapsed() < std::time::Duration::from_secs(60) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    let _ = stage;
+}
+
 /// Writes the design bundle for frame `root` of the `.fig` at `fig` as a zip at `out`, named
 /// `name` (default: the node's name); returns its warnings. `decoded` asks for the manifest's
 /// `source.sha256`: the file's stamp read before `tree` was decoded from it. Without it the field
@@ -186,7 +213,7 @@ pub fn write(
     root: &str,
     out: &Path,
 ) -> Result<Vec<String>, Box<dyn Error>> {
-    write_with_states(tree, fig, decoded, file_key, name, root, out, false)
+    write_with_states_until(tree, fig, decoded, file_key, name, root, out, false, None)
 }
 
 /// `write` with an optional related-variant inventory from the same effective document.
@@ -201,7 +228,38 @@ pub fn write_with_states(
     out: &Path,
     include_states: bool,
 ) -> Result<Vec<String>, Box<dyn Error>> {
+    write_with_states_until(
+        tree,
+        fig,
+        decoded,
+        file_key,
+        name,
+        root,
+        out,
+        include_states,
+        None,
+    )
+}
+
+/// `write_with_states` with an optional cancellation flag polled between asset steps and bounded
+/// ZIP write chunks. The caller owns any signal handler; the library never installs one.
+/// Cancellation returns `Cancelled` before publication, preserving existing output and cleaning
+/// the owned `.part`.
+#[allow(clippy::too_many_arguments)]
+pub fn write_with_states_until(
+    tree: &Tree,
+    fig: &Path,
+    decoded: Option<Stamp>,
+    file_key: Option<&str>,
+    name: Option<&str>,
+    root: &str,
+    out: &Path,
+    include_states: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<String>, Box<dyn Error>> {
+    check_cancel(cancel)?;
     let prepared = Prepared::new(tree, fig, root)?;
+    check_cancel(cancel)?;
     let rendered = prepared.node();
     let mut doc = prepared.document.clone();
     strip(&mut doc);
@@ -239,6 +297,7 @@ pub fn write_with_states(
         }
     };
     for (key, node) in &plan.images {
+        check_cancel(cancel)?;
         match images.get(key) {
             Some(bytes) => match extension(render::media_type(bytes)) {
                 Some(ext) => add_asset(key.clone(), node, bytes.clone(), render::media_type(bytes), ext, &mut files),
@@ -250,6 +309,7 @@ pub fn write_with_states(
     // Background blurs a render's budget left out, over every render of this bundle.
     let mut dropped = Vec::new();
     for id in &plan.vectors {
+        check_cancel(cancel)?;
         let key = format!("node:{id}");
         let n = find(rendered, id).ok_or("vector vanished")?;
         match render::render_bounds(n) {
@@ -279,11 +339,14 @@ pub fn write_with_states(
         area[3] - area[1],
         &format!("bundle reference for node {root}"),
     )?;
+    check_cancel(cancel)?;
     let (renders, reference) = rayon::join(
         || {
             plan.composites
                 .par_iter()
                 .map(|id| {
+                    hold("bundle-composite");
+                    check_cancel(cancel).map_err(|error| error.to_string())?;
                     let n = find(rendered, id).ok_or("composite vanished")?;
                     Ok::<_, String>(
                         render::render_bounds(n)
@@ -305,11 +368,14 @@ pub fn write_with_states(
                 .collect::<Result<Vec<_>, _>>()
         },
         || {
+            check_cancel(cancel).map_err(|error| error.to_string())?;
             let (svg, left_out) = prepared.export_svg_reporting(tree, area, 1.0, false);
             render::encode_png(&prepared.pixmap(&svg)?).map(|png| (png, left_out))
         },
     );
+    check_cancel(cancel)?;
     for (id, png) in plan.composites.iter().zip(renders?) {
+        check_cancel(cancel)?;
         let key = format!("render:{id}");
         match png {
             Ok((bytes, left_out)) => {
@@ -379,9 +445,12 @@ pub fn write_with_states(
         states.as_ref(),
     )));
     // Checked after the asset reads, so it also covers a save while bundling.
-    let source_sha256 = decoded.map(|stamp| source_sha256(fig, stamp));
+    check_cancel(cancel)?;
+    let source_sha256 = decoded.map(|stamp| source_sha256(fig, stamp, cancel));
+    check_cancel(cancel)?;
     pack(
         files,
+        cancel,
         file_key,
         source_sha256,
         root,
@@ -395,7 +464,7 @@ pub fn write_with_states(
 
 /// The sha256 of the `.fig` at `fig` while its stamp is still `decoded`, before and after
 /// hashing. Cached by path and stamp, so a batch hashes its source once rather than per frame.
-fn source_sha256(fig: &Path, decoded: Stamp) -> Option<String> {
+fn source_sha256(fig: &Path, decoded: Stamp, cancel: Option<&AtomicBool>) -> Option<String> {
     type Entry = (std::path::PathBuf, Stamp, String);
     static CACHE: std::sync::Mutex<Option<Entry>> = std::sync::Mutex::new(None);
     // Held while hashing, so parallel frames wait for one hash instead of each reading the file.
@@ -413,7 +482,7 @@ fn source_sha256(fig: &Path, decoded: Stamp) -> Option<String> {
         return Some(digest.clone());
     }
     let never = std::sync::atomic::AtomicBool::new(false);
-    let digest = crate::semantic::sha256_file(fig, &never).ok()?;
+    let digest = crate::semantic::sha256_file(fig, cancel.unwrap_or(&never)).ok()?;
     if !unchanged() {
         return None;
     }
@@ -558,6 +627,7 @@ fn prompt(text: String) -> File_ {
 #[allow(clippy::too_many_arguments)]
 fn pack(
     mut files: Vec<File_>,
+    cancel: Option<&AtomicBool>,
     file_key: Option<&str>,
     source_sha256: Option<Option<String>>,
     root: &str,
@@ -566,6 +636,7 @@ fn pack(
     fig: &Path,
     out: &Path,
 ) -> Result<(), Box<dyn Error>> {
+    check_cancel(cancel)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let source_url = file_key.map(|k| {
         format!(
@@ -603,18 +674,35 @@ fn pack(
         manifest["root"]["states"] = json!("design/states.json");
     }
 
-    crate::output::write(fig, out, |file| {
+    check_cancel(cancel)?;
+    crate::output::write_until(fig, out, cancel, |file| {
         let mut w = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
+        check_cancel(cancel)?;
         w.start_file("manifest.json", opts)?;
-        w.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
+        crate::output::write_chunks(&mut w, &serde_json::to_vec_pretty(&manifest)?, cancel)?;
         for f in &files {
+            check_cancel(cancel)?;
             w.start_file(f.path.as_str(), opts)?;
-            w.write_all(&f.bytes)?;
+            crate::output::write_chunks(&mut w, &f.bytes, cancel)?;
         }
+        check_cancel(cancel)?;
         w.finish()?;
+        check_cancel(cancel)?;
         Ok(())
+    })
+    .map_err(|error| {
+        if matches!(
+            error
+                .downcast_ref::<crate::FigError>()
+                .map(crate::FigError::kind),
+            Some(crate::ErrorKind::Cancelled)
+        ) {
+            crate::FigError::new(crate::ErrorKind::Cancelled, "bundle interrupted").into()
+        } else {
+            error
+        }
     })
 }
 
@@ -893,6 +981,48 @@ mod tests {
     fn a_source_saved_after_decoding_gets_no_digest() {
         let source = source_with(|(time, len)| Some((time, len + 1)));
         assert_eq!(source.get("sha256"), Some(&Json::Null));
+    }
+
+    #[test]
+    fn cancelled_bundle_preserves_old_output_and_bystander_parts() {
+        let fig = Path::new("examples/first-success/design.fig");
+        let mut doc = crate::Document::open(fig).unwrap();
+        let message = doc.take_message().unwrap();
+        let tree = Tree::new(&message);
+        let dir = crate::test_support::TestDir::new();
+        let out = dir.join("bundle.zip");
+        std::fs::write(&out, b"old bundle").unwrap();
+        let other_part = dir.join(".figlens-999999999-0.part");
+        std::fs::write(&other_part, b"another writer").unwrap();
+        let cancel = AtomicBool::new(true);
+        let error = write_with_states_until(
+            &tree,
+            fig,
+            None,
+            None,
+            None,
+            "0:1",
+            &out,
+            false,
+            Some(&cancel),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("bundle interrupted"), "{error}");
+        assert_eq!(std::fs::read(&out).unwrap(), b"old bundle");
+        assert_eq!(std::fs::read(&other_part).unwrap(), b"another writer");
+        let mut names: Vec<_> = std::fs::read_dir(dir.join(""))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                std::ffi::OsString::from(".figlens-999999999-0.part"),
+                std::ffi::OsString::from("bundle.zip"),
+            ]
+        );
     }
 
     #[test]

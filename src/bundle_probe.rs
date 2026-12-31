@@ -90,6 +90,7 @@ fn stages() {
             files,
             None,
             None,
+            None,
             &node,
             "probe",
             &[],

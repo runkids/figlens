@@ -48,8 +48,13 @@ impl Env {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(BIN);
+        command.args(args);
+        self.configure(&mut command);
         command
-            .args(args)
+    }
+
+    fn configure(&self, command: &mut Command) {
+        command
             .env("HOME", &self.home)
             .env("LOCALAPPDATA", &self.home)
             .env_remove("XDG_CONFIG_HOME")
@@ -57,6 +62,20 @@ impl Env {
             .env_remove("XDG_CACHE_HOME")
             .env_remove("XDG_DATA_HOME")
             .env_remove("FIGLENS_TEST_HOLD");
+    }
+
+    /// A command wrapped in a shell that inherits SIGINT/SIGTERM ignored, as a background job
+    /// started by a non-interactive shell does.
+    #[cfg(unix)]
+    fn ignored_signals_command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg("trap '' INT TERM; exec \"$@\"")
+            .arg("sh")
+            .arg(BIN)
+            .args(args);
+        self.configure(&mut command);
         command
     }
 
@@ -364,8 +383,12 @@ fn an_mcp_server_holds_its_lease_until_its_input_ends() {
 /// An MCP server holding one lease, with its input still open.
 #[cfg(unix)]
 fn leased_mcp(env: &Env) -> (Child, ChildStdin) {
-    let mut server = env
-        .command(&["mcp"])
+    leased_mcp_with(env, env.command(&["mcp"]))
+}
+
+#[cfg(unix)]
+fn leased_mcp_with(env: &Env, mut command: Command) -> (Child, ChildStdin) {
+    let mut server = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -420,6 +443,94 @@ fn ended(env: &Env) -> (Value, Value) {
         status["leases"][0]["state"].clone(),
         status["leases"][0]["reason"].clone(),
     )
+}
+
+#[cfg(unix)]
+fn wait_exit(child: &mut Child, limit: Duration) -> std::process::ExitStatus {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("process did not exit within {limit:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_run_releases_its_lease_after_two_sigints() {
+    let env = Env::new();
+    let mut holder = env.holder();
+    let lease = holder.lease["leaseId"].clone();
+    for signal in 1..=2 {
+        let sent = unsafe { libc::kill(holder.child.id() as i32, libc::SIGINT) };
+        if sent != 0 {
+            // The first signal may already have ended the holder cleanly before the second lands.
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH),
+                "kill(SIGINT) failed"
+            );
+            break;
+        }
+        if signal == 1 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let status = wait_exit(&mut holder.child, Duration::from_secs(5));
+    let mut line = String::new();
+    holder.out.read_line(&mut line).unwrap();
+    let end: Value = serde_json::from_str(&line).unwrap();
+    assert!(status.success(), "{status:?}");
+    assert_eq!(
+        (end["leaseId"].clone(), end["reason"].clone()),
+        (lease, "released".into())
+    );
+    assert_eq!(ended(&env), ("ended".into(), "released".into()));
+    drop(holder.stdin.take());
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_run_stops_with_sigint_when_it_inherits_sigint_ignored() {
+    let env = Env::new();
+    let mut command =
+        env.ignored_signals_command(&["watch", "run", "--file", &env.file, "--scope", "0:0"]);
+    let mut holder = env.holder_with(&mut command);
+    let lease = holder.lease["leaseId"].clone();
+    assert_eq!(
+        unsafe { libc::kill(holder.child.id() as i32, libc::SIGINT) },
+        0
+    );
+    let status = wait_exit(&mut holder.child, Duration::from_secs(5));
+    let mut line = String::new();
+    holder.out.read_line(&mut line).unwrap();
+    let end: Value = serde_json::from_str(&line).unwrap();
+    assert!(status.success(), "{status:?}");
+    assert_eq!(
+        (end["leaseId"].clone(), end["reason"].clone()),
+        (lease, "released".into())
+    );
+    assert_eq!(ended(&env), ("ended".into(), "released".into()));
+    drop(holder.stdin.take());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_mcp_server_inheriting_ignored_sigint_still_releases_its_lease() {
+    let env = Env::new();
+    let command = env.ignored_signals_command(&["mcp"]);
+    let (mut server, input) = leased_mcp_with(&env, command);
+    assert_eq!(unsafe { libc::kill(server.id() as i32, libc::SIGINT) }, 0);
+    let status = wait_exit(&mut server, Duration::from_secs(5));
+    assert_eq!(status.code(), Some(143), "{status:?}");
+    assert_eq!(ended(&env), ("ended".into(), "released".into()));
+    drop(input);
 }
 
 #[cfg(unix)]
