@@ -123,10 +123,25 @@ Historical runs: 24 frames: 28.6 s as separate processes, 8.1 s with `--jobs 1`,
 
 ## Partial semantic metadata (2026-10-26)
 
-Compared clean `eb01fe3` with additive effective layout/property semantics and render diagnostics using fixed release binaries. Authorized Aurora plus held-out DashArt and the public fixture; Docker aarch64, 4 CPU/4 GiB, five first calls, ten warm calls per tool/server, three runs per three-frame bundle mode, 60-second child/request limit, no OS cache eviction. A reversed-order repeat checked initial threshold flags. Warm Aurora nodes consistently grew: 7.44→8.96 ms initially, 7.46→8.77 ms on repeat (+17.7%, +1.32 ms); the MCP envelope grew 183,370→286,574 bytes (+56.3%) with the new fields and provenance. This records an additive cost, not an isolated serialization attribution or speedup. Initial bundle/first-call flags did not persist; no peak rose by both 5% and 16 MiB. Public and held-out medians stayed below the >5% AND >1 ms review threshold.
+The added layout/property semantics and render diagnostics made warm `nodes` on one private design about 18% slower (+1.3 ms) and its MCP envelope 56% larger; no peak grew by both 5% and 16 MiB. Full record: [history](history/partial-semantic-metadata.md).
 
-Nine selected frame/page/instance/component/set cases preserved existing fields and asset/reference bytes. CLI sequential, batch jobs 1/2/default and MCP bundles matched within each binary. Same-version Figma calibration is still absent. Fixed binary hashes, raw first/repeat observations, source-field evidence and limits are retained in ignored `samples/semantic-work/BATCH12.md`.
+## Idle MCP memory (2027-01-01)
 
-### Post-review verification (2026-10-26)
+An open MCP server kept the last decoded design until a call named another file. In the Linux release (musl) the interactive lane now drops it after 120 s without a call (`IDLE` in `src/mcp.rs`, #334). Dist-toolchain release builds, aarch64, one server per run, medians of three, RSS in MiB before the period and 3 s after it:
 
-The reviewed candidate preserves swapped-child placement absence, includes drawn stroke/mask diagnostics, and excludes provenance from asset planning. Nine-case existing-field and asset/reference comparisons still pass. Two bounded Aurora runs (final→baseline, then baseline→final) observed CLI nodes medians +6.9–11.2%, first MCP nodes +10.5–16.7%, and warm nodes +0.75–2.40 ms; the nodes envelope remains +56.3%. Bundle timings were inconsistent: first-run medians ranged from −8.6% to +4.6%, while the repeat ranged from +3.2% to +27.9%. These observations do not isolate the cost of the fixes or establish a stable bundle regression; they do rule out claiming a general speedup. No peak crossed both the 5% and 16 MiB thresholds. Final binary `a70c93993d52fb8acadac042e70c3d55674c90a7dab0383360b83dd9c83ed8ef`, raw runs and comparisons are retained under ignored `samples/semantic-review/`; unrelated concurrent changes are excluded.
+| File | Calls | Linux musl, before → after |
+|---|---|---:|
+| 60 MB, 26,880 nodes | `tree` | 232 → 5 |
+| same | `search`, `tree` | 255 → 31 |
+| 100 MB, 9,446 nodes | `tree` | 80 → 4 |
+| same | `search`, `tree` | 90 → 16 |
+| 15.5 MB, 243,048 search records | `tree` | 87 → 4 |
+| same | `search`, `tree` | 223 → 144 |
+
+- **Period:** reading the file again took 0.1–0.4 s here and about 0.2 s for a 403 MB design on macOS, so an early drop costs little. Replies were equal apart from `freshness`.
+- **Search index stays:** it is the rest in the `search` rows. Building it again takes 0.2–1.9 s and a repeated search 1–2 ms.
+- **Repeats:** twelve drops in a row returned to the same RSS. A glibc build returns nothing, so it keeps the Tree.
+- **macOS keeps the Tree:** a first drop can help (`footprint` 249 → 103 MB), but after a `search` and over repeats it does not. Six drops and reads, 24 s apart, went from 271 to 376 MB, against a constant 271 MB when the Tree stayed; 17 quick ones reached 529 MB. `vmmap` showed 205 KB allocated and the rest in empty malloc regions, which the system took back later in some runs only. `malloc_zone_pressure_relief` and dropping the index changed nothing. Measure macOS with `footprint`, not `ps`, and over several cycles.
+- **Windows** is not measured and keeps the Tree.
+
+The last file comes from the generator in [open-pencil#1988](https://github.com/open-pencil/open-pencil/issues/1988); the other two are private copies. Scripts and raw output: ignored `samples/mcp-idle-memory-2027-01-01/`.

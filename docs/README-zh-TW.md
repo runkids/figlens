@@ -297,7 +297,7 @@ Pi、OpenCode 和 OMP 透過各自的 opt-in 入口使用同一個索引，works
 
 要比較同一檔案中的任意兩個節點（空白與已填內容的畫面、手機與桌面斷點、共用標頭的兩個畫面），請使用 `inspect <file> <nodeA> --compare <nodeB>`（MCP `compare`）。`comparison` 格式相同，另有 `rootDelta`（尺寸與相對於父層的位置）；子節點依唯一名稱、主元件、同數量同名群組內的堆疊順序配對（`pairedBy` 標示方式），其餘不配對並標示 `reason: ambiguous-name`；instance 不會展開，節點也不能與自己的祖先比較。`--compare-variant` 仍要求同一個 component set。
 
-node 引數可接受 `12:345`、`12-345`，或帶有 `?node-id=` 的 Figma URL。`<file>` 也可以是 `gs://bucket/object`，會用你的 `gcloud` 登入下載並快取。固定 object 交接、所需存取權限與更新限制，請參閱 [GCS 快照操作說明](../wiki/gcs.md)。每次 CLI 呼叫都會解碼檔案；MCP 只重用最後讀取且未變更的本機檔案，遠端輸入仍會重新解析。執行 `figlens --help` 查看完整 CLI 用法，或執行 `figlens inspect --help`（也可用 `-h`）只看該指令的項目。`index add gs://bucket/object` 會登錄該 generation 的固定副本並回報 `remote {uri, generation}`；只有 add 會執行 gcloud。
+node 引數可接受 `12:345`、`12-345`，或帶有 `?node-id=` 的 Figma URL。`<file>` 也可以是 `gs://bucket/object`，會用你的 `gcloud` 登入下載並快取。固定 object 交接、所需存取權限與更新限制，請參閱 [GCS 快照操作說明](../wiki/gcs.md)。每次 CLI 呼叫都會解碼檔案；MCP 只重用最後讀取且未變更的本機檔案（在 Linux 上，兩分鐘沒有呼叫就會釋放），遠端輸入仍會重新解析。執行 `figlens --help` 查看完整 CLI 用法，或執行 `figlens inspect --help`（也可用 `-h`）只看該指令的項目。`index add gs://bucket/object` 會登錄該 generation 的固定副本並回報 `remote {uri, generation}`；只有 add 會執行 gcloud。
 
 節點過大而無法建構時，會以 `parse budget exceeded`（透過 MCP 為 `parse_budget_exceeded`）失敗，不會用盡記憶體；主要上限為估計 2 GiB。適用於 `nodes`、`inspect`、`export`、`bundle`、`compare`、`compare-image` 以及指定節點的 `variables`。降低 `--depth` 或 `--max-size`、加上 `--flat` 都沒有幫助：請選擇更小的節點，`tree` 和 `find` 仍可列出它。不指定節點的 `variables` 和 token 匯出，對整個檔案的變數也有相同上限：請使用變數較少的檔案副本。請參閱[建構上限](../wiki/build-limits.md)。
 
