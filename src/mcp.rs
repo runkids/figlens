@@ -713,6 +713,15 @@ const INTERACTIVE_QUEUE: usize = 64;
 const INDEX_QUEUE: usize = 8;
 /// Replies waiting for stdout before every sender, the reader included, waits.
 const WRITER_QUEUE: usize = 64;
+/// How long the interactive lane keeps the last design's Tree without a call, where dropping it
+/// returns the memory: musl, the Linux release. Elsewhere it stays: glibc and macOS keep the freed
+/// pages, macOS can add to them with each new read, and Windows is not measured
+/// (`wiki/performance.md`).
+const IDLE: std::time::Duration = if cfg!(target_env = "musl") {
+    std::time::Duration::from_secs(120)
+} else {
+    std::time::Duration::MAX
+};
 /// Build submissions this server may hold before a build-submitting call is answered busy.
 const BUILD_QUEUE: usize = 8;
 
@@ -1009,8 +1018,7 @@ pub fn serve_with(
             Counter::adopt(lane_counters);
             let next = || {
                 interactive_rx
-                    .recv()
-                    .ok()
+                    .recv_timeout(IDLE)
                     .map(|queued| admit_live(pending, queued, roots, stop))
             };
             interactive_loop(
@@ -1116,8 +1124,9 @@ pub fn serve_with(
 }
 
 /// Keep Document/message/Tree lexical ownership; carry admitted calls, never raw lines.
+/// `next` times out when no call came for the idle period, which drops a held Tree.
 fn interactive_loop(
-    mut next: impl FnMut() -> Option<Admission>,
+    mut next: impl FnMut() -> Result<Admission, mpsc::RecvTimeoutError>,
     mut reply: impl FnMut(Value),
     roots: &[PathBuf],
     storage_roots: &[PathBuf],
@@ -1125,17 +1134,17 @@ fn interactive_loop(
     let mut carried = None;
     loop {
         let call = match if let Some(call) = carried.take() {
-            Some(Admission::Call(call))
+            Ok(Admission::Call(call))
         } else {
             next()
         } {
-            None => return,
-            Some(Admission::Call(call)) => call,
-            Some(Admission::Reply(value)) => {
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Ok(Admission::Call(call)) => call,
+            Ok(Admission::Reply(value)) => {
                 reply(value);
                 continue;
             }
-            Some(_) => continue,
+            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
         };
         let Some(path) = call.tree_source() else {
             reply(call.execute(None, roots, storage_roots));
@@ -1174,9 +1183,11 @@ fn interactive_loop(
         ));
         loop {
             match next() {
-                None => return,
-                Some(Admission::Reply(value)) => reply(value),
-                Some(Admission::Call(next_call)) => match next_call.tree_source() {
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                // Drops the Tree; the next call reads the file again.
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Ok(Admission::Reply(value)) => reply(value),
+                Ok(Admission::Call(next_call)) => match next_call.tree_source() {
                     None => reply(next_call.execute(None, roots, storage_roots)),
                     Some(next_path) if next_path == path && stamp(path) == Some(stamp_at_open) => {
                         reply(next_call.execute(
@@ -1190,7 +1201,7 @@ fn interactive_loop(
                         break;
                     }
                 },
-                Some(_) => {}
+                Ok(_) => {}
             }
         }
     }

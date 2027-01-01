@@ -319,6 +319,44 @@ fn cache_carries_prepared_calls_once_and_recovers_from_source_changes() {
 }
 
 #[test]
+fn an_idle_period_drops_the_tree_and_the_next_call_reads_the_file_again() {
+    let dir = TestDir::new();
+    let file = fixture(&dir, "design.fig");
+    let request = call(json!(1), "nodes", json!({"file":file,"node":"0:1"}));
+    LOADS.with(|n| n.set(0));
+    let (sender, queue) = mpsc::channel();
+    // Two calls in a row, then one after an idle period, then the end of the input.
+    for _ in 0..2 {
+        sender.send(request.clone()).unwrap();
+    }
+    let mut later = Some((sender, request));
+    let mut loads = Vec::new();
+    let mut replies = Vec::new();
+    interactive_loop(
+        || {
+            let next = queue
+                .recv_timeout(std::time::Duration::ZERO)
+                .map(|line: String| admit(&line, &[]));
+            if matches!(next, Err(mpsc::RecvTimeoutError::Timeout))
+                && let Some((sender, request)) = later.take()
+            {
+                sender.send(request).unwrap();
+            }
+            next
+        },
+        |reply| {
+            loads.push(LOADS.with(|n| n.get()));
+            replies.push(reply);
+        },
+        &[],
+        &[],
+    );
+    assert_eq!(loads, [1, 1, 2]);
+    assert_eq!(replies[0]["result"]["isError"], false);
+    assert_eq!(replies[2], replies[0]);
+}
+
+#[test]
 fn unrooted_paths_preserve_relative_labels_missing_parents_and_symlinks() {
     let dir = TestDir::new();
     let file = fixture(&dir, "design.fig");
