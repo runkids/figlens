@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.15.2](https://github.com/runkids/figlens/compare/v0.15.1...v0.15.2) (2027-01-02)
+
+
+* **release:** request 0.15.2 ([9cac51e](https://github.com/runkids/figlens/commit/9cac51e1d3e45bd3a428be0361ae1867964c4e56))
+
+
+### New Features
+
+* **nodes:** emit text links ([#332](https://github.com/runkids/figlens/issues/332)) ([6ec5b5e](https://github.com/runkids/figlens/commit/6ec5b5e8deb35e0a485b09ea625aed74092ab886))
+
+
+### Performance
+
+* **mcp:** release the decoded design after two idle minutes on Linux ([#335](https://github.com/runkids/figlens/issues/335)) ([1a13a70](https://github.com/runkids/figlens/commit/1a13a7061c2db455824e147dca19e2cdd1c7bb4a))
+
 ## [0.15.1](https://github.com/runkids/figlens/compare/v0.15.0...v0.15.1) (2026-12-31)
 
 
